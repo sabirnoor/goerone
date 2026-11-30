@@ -11,6 +11,8 @@ use App\Http\Controllers\API\StoreController;
 use App\Http\Controllers\API\StoreOnboardingController;
 use App\Http\Controllers\API\StaffController;
 use App\Http\Controllers\API\StoreRegistrationController;
+use App\Http\Controllers\API\SupportConfigController;
+use App\Http\Controllers\API\SupportTicketController;
 use App\Http\Controllers\API\VendorMasterController;
 use App\Http\Controllers\VoucherCartController;
 use App\Http\Controllers\API\VouchersController;
@@ -205,6 +207,40 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
     Route::get('/unread-count', [NotificationMasterController::class, 'unreadCount']);
     Route::post('/read-all', [NotificationMasterController::class, 'markAllRead']);
     Route::post('/{id}/read', [NotificationMasterController::class, 'markRead'])->whereNumber('id');
+    });
+
+    // admin-only configuration (UserType 1 enforced inside the controller)
+    Route::prefix('support/config')->group(function () {
+        Route::post('/departments', [SupportConfigController::class, 'departments']);
+        Route::post('/departments/save', [SupportConfigController::class, 'saveDepartment']);
+        Route::post('/department-staff', [SupportConfigController::class, 'departmentStaff']);
+        Route::post('/department-staff/save', [SupportConfigController::class, 'saveDepartmentStaff']);
+        Route::post('/categories', [SupportConfigController::class, 'categories']);
+        Route::post('/categories/save', [SupportConfigController::class, 'saveCategory']);
+        Route::post('/sla', [SupportConfigController::class, 'sla']);
+        Route::post('/sla/save', [SupportConfigController::class, 'saveSla']);
+    });
+
+    // tickets: admin + staff + store + customer (role resolved from the token inside SupportActor)
+    Route::prefix('support')->group(function () {
+        Route::post('/options', [SupportTicketController::class, 'options']);
+        Route::post('/rm', [SupportTicketController::class, 'rm']);
+        Route::post('/dashboard', [SupportTicketController::class, 'dashboard']);
+        Route::post('/tickets', [SupportTicketController::class, 'index']);
+        Route::post('/tickets/show', [SupportTicketController::class, 'show']);
+        Route::post('/tickets/create', [SupportTicketController::class, 'create'])->middleware('throttle:10,1');
+        Route::post('/tickets/message', [SupportTicketController::class, 'message'])->middleware('throttle:30,1');
+        Route::post('/tickets/claim', [SupportTicketController::class, 'claim']);
+        Route::post('/tickets/assign', [SupportTicketController::class, 'assign']);
+        Route::post('/tickets/status', [SupportTicketController::class, 'status']);
+        Route::post('/tickets/priority', [SupportTicketController::class, 'priority']);
+        Route::post('/tickets/convert', [SupportTicketController::class, 'convert']);
+        Route::post('/tickets/resolve', [SupportTicketController::class, 'resolve']);
+        Route::post('/tickets/approve', [SupportTicketController::class, 'approve']);
+        Route::post('/tickets/reject', [SupportTicketController::class, 'reject']);
+        Route::post('/tickets/close', [SupportTicketController::class, 'close']);
+        Route::post('/tickets/reopen', [SupportTicketController::class, 'reopen']);
+        Route::post('/tickets/escalate', [SupportTicketController::class, 'escalate']);
     });
 
 });

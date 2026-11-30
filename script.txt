@@ -671,3 +671,259 @@ CREATE TABLE `notification_master` (
 
     INDEX `notification_master_agencyid_index` (`AgencyID`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_departments` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `assignment_strategy` VARCHAR(20) NOT NULL DEFAULT 'round_robin',
+    `last_assigned_user_id` BIGINT UNSIGNED NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_departments_agencyid_index` (`AgencyID`),
+    UNIQUE KEY `support_departments_agencyid_name_unique` (`AgencyID`, `name`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_department_staff` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `department_id` BIGINT UNSIGNED NOT NULL,
+    `user_id` BIGINT UNSIGNED NOT NULL,
+    `is_available` TINYINT(1) NOT NULL DEFAULT 1,
+    `max_open_tickets` INT UNSIGNED NOT NULL DEFAULT 0,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_department_staff_agencyid_index` (`AgencyID`),
+    INDEX `support_department_staff_user_id_index` (`user_id`),
+    UNIQUE KEY `support_department_staff_department_user_unique` (`department_id`, `user_id`),
+
+    CONSTRAINT `support_department_staff_department_fk`
+        FOREIGN KEY (`department_id`)
+        REFERENCES `support_departments` (`id`)
+        ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_categories` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `parent_id` BIGINT UNSIGNED NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `ticket_type` VARCHAR(12) NOT NULL DEFAULT 'both',
+    `applies_to` VARCHAR(12) NOT NULL DEFAULT 'both',
+    `department_id` BIGINT UNSIGNED NULL,
+    `default_priority` VARCHAR(10) NOT NULL DEFAULT 'medium',
+    `requires_admin_approval` TINYINT(1) NOT NULL DEFAULT 0,
+    `sort_order` INT UNSIGNED NOT NULL DEFAULT 0,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_categories_agencyid_index` (`AgencyID`),
+    INDEX `support_categories_agencyid_parent_id_index` (`AgencyID`, `parent_id`),
+
+    CONSTRAINT `support_categories_parent_fk`
+        FOREIGN KEY (`parent_id`)
+        REFERENCES `support_categories` (`id`)
+        ON DELETE CASCADE,
+
+    CONSTRAINT `support_categories_department_fk`
+        FOREIGN KEY (`department_id`)
+        REFERENCES `support_departments` (`id`)
+        ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_categories` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `parent_id` BIGINT UNSIGNED NULL,
+    `name` VARCHAR(255) NOT NULL,
+    `description` TEXT NULL,
+    `ticket_type` VARCHAR(12) NOT NULL DEFAULT 'both',
+    `applies_to` VARCHAR(12) NOT NULL DEFAULT 'both',
+    `department_id` BIGINT UNSIGNED NULL,
+    `default_priority` VARCHAR(10) NOT NULL DEFAULT 'medium',
+    `requires_admin_approval` TINYINT(1) NOT NULL DEFAULT 0,
+    `sort_order` INT UNSIGNED NOT NULL DEFAULT 0,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_categories_agencyid_index` (`AgencyID`),
+    INDEX `support_categories_agencyid_parent_id_index` (`AgencyID`, `parent_id`),
+
+    CONSTRAINT `support_categories_parent_fk`
+        FOREIGN KEY (`parent_id`)
+        REFERENCES `support_categories` (`id`)
+        ON DELETE CASCADE,
+
+    CONSTRAINT `support_categories_department_fk`
+        FOREIGN KEY (`department_id`)
+        REFERENCES `support_departments` (`id`)
+        ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_sla_rules` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `priority` VARCHAR(10) NOT NULL,
+    `first_response_minutes` INT UNSIGNED NOT NULL,
+    `resolution_minutes` INT UNSIGNED NOT NULL,
+    `escalation_minutes` INT UNSIGNED NOT NULL,
+    `auto_close_days` INT UNSIGNED NOT NULL DEFAULT 3,
+    `reopen_days` INT UNSIGNED NOT NULL DEFAULT 7,
+    `escalate_after_reopens` INT UNSIGNED NOT NULL DEFAULT 2,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_sla_rules_agencyid_index` (`AgencyID`),
+    UNIQUE KEY `support_sla_rules_agencyid_priority_unique` (`AgencyID`, `priority`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_ticket_counters` (
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `year` SMALLINT UNSIGNED NOT NULL,
+    `last_number` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+
+    PRIMARY KEY (`AgencyID`, `year`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_ticket_counters` (
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `year` SMALLINT UNSIGNED NOT NULL,
+    `last_number` BIGINT UNSIGNED NOT NULL DEFAULT 0,
+
+    PRIMARY KEY (`AgencyID`, `year`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_tickets` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `ticket_no` VARCHAR(30) NOT NULL,
+    `raised_by_type` VARCHAR(10) NOT NULL,
+    `raised_by_id` BIGINT UNSIGNED NOT NULL,
+    `store_id` BIGINT UNSIGNED NULL,
+    `customer_id` BIGINT UNSIGNED NULL,
+    `ticket_type` VARCHAR(12) NOT NULL,
+    `category_id` BIGINT UNSIGNED NOT NULL,
+    `subcategory_id` BIGINT UNSIGNED NULL,
+    `subject` VARCHAR(255) NOT NULL,
+    `description` TEXT NOT NULL,
+    `priority` VARCHAR(10) NOT NULL DEFAULT 'medium',
+    `status` VARCHAR(30) NOT NULL DEFAULT 'new',
+    `department_id` BIGINT UNSIGNED NULL,
+    `assigned_to` BIGINT UNSIGNED NULL,
+    `escalated_to` BIGINT UNSIGNED NULL,
+    `relation_manager_id` BIGINT UNSIGNED NULL,
+    `related_module` VARCHAR(30) NULL,
+    `related_id` BIGINT UNSIGNED NULL,
+    `requires_admin_approval` TINYINT(1) NOT NULL DEFAULT 0,
+    `resolution_details` TEXT NULL,
+    `resolution_by` BIGINT UNSIGNED NULL,
+    `approved_by` BIGINT UNSIGNED NULL,
+    `attachment` VARCHAR(255) NULL,
+    `reopen_count` INT UNSIGNED NOT NULL DEFAULT 0,
+    `first_response_due_at` TIMESTAMP NULL DEFAULT NULL,
+    `resolution_due_at` TIMESTAMP NULL DEFAULT NULL,
+    `escalation_due_at` TIMESTAMP NULL DEFAULT NULL,
+    `first_response_at` TIMESTAMP NULL DEFAULT NULL,
+    `sla_warned_at` TIMESTAMP NULL DEFAULT NULL,
+    `sla_breached_at` TIMESTAMP NULL DEFAULT NULL,
+    `escalated_at` TIMESTAMP NULL DEFAULT NULL,
+    `resolved_at` TIMESTAMP NULL DEFAULT NULL,
+    `closed_at` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `support_tickets_ticket_no_unique` (`ticket_no`),
+
+    INDEX `support_tickets_agencyid_index` (`AgencyID`),
+    INDEX `support_tickets_store_id_index` (`store_id`),
+    INDEX `support_tickets_customer_id_index` (`customer_id`),
+    INDEX `support_tickets_status_index` (`status`),
+    INDEX `support_tickets_assigned_to_index` (`assigned_to`),
+    INDEX `support_tickets_escalated_to_index` (`escalated_to`),
+    INDEX `support_tickets_relation_manager_id_index` (`relation_manager_id`),
+    INDEX `support_tickets_agencyid_status_index` (`AgencyID`, `status`),
+    INDEX `support_tickets_agency_department_status_index` (`AgencyID`, `department_id`, `status`),
+    INDEX `support_tickets_related_module_related_id_index` (`related_module`, `related_id`),
+
+    CONSTRAINT `support_tickets_category_fk`
+        FOREIGN KEY (`category_id`)
+        REFERENCES `support_categories` (`id`),
+
+    CONSTRAINT `support_tickets_subcategory_fk`
+        FOREIGN KEY (`subcategory_id`)
+        REFERENCES `support_categories` (`id`),
+
+    CONSTRAINT `support_tickets_department_fk`
+        FOREIGN KEY (`department_id`)
+        REFERENCES `support_departments` (`id`)
+        ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_ticket_messages` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `ticket_id` BIGINT UNSIGNED NOT NULL,
+    `sender_type` VARCHAR(10) NOT NULL,
+    `sender_id` BIGINT UNSIGNED NOT NULL,
+    `message` TEXT NOT NULL,
+    `is_internal` TINYINT(1) NOT NULL DEFAULT 0,
+    `attachment` VARCHAR(255) NULL,
+    `read_by_staff_at` TIMESTAMP NULL DEFAULT NULL,
+    `read_by_requester_at` TIMESTAMP NULL DEFAULT NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_ticket_messages_agencyid_index` (`AgencyID`),
+    INDEX `support_ticket_messages_ticket_internal_index` (`ticket_id`, `is_internal`),
+
+    CONSTRAINT `support_ticket_messages_ticket_fk`
+        FOREIGN KEY (`ticket_id`)
+        REFERENCES `support_tickets` (`id`)
+        ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `support_ticket_history` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `UserSysId` BIGINT UNSIGNED NULL,
+    `ticket_id` BIGINT UNSIGNED NOT NULL,
+    `action` VARCHAR(40) NOT NULL,
+    `old_value` TEXT NULL,
+    `new_value` TEXT NULL,
+    `actor_type` VARCHAR(10) NOT NULL,
+    `actor_id` BIGINT UNSIGNED NULL,
+    `remarks` TEXT NULL,
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (`id`),
+    INDEX `support_ticket_history_agencyid_index` (`AgencyID`),
+    INDEX `support_ticket_history_ticket_created_index` (`ticket_id`, `created_at`),
+
+    CONSTRAINT `support_ticket_history_ticket_fk`
+        FOREIGN KEY (`ticket_id`)
+        REFERENCES `support_tickets` (`id`)
+        ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
