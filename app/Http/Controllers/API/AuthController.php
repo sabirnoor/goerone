@@ -417,14 +417,17 @@ class AuthController extends Controller
 
                 $user = User::with('details.RMUser:id,title,name,email,mobile')->where('email', $request->email)
                     ->where(function ($q) {
-                        $q->where('UserType', 0)->orWhere('UserType', 1);
-                    })->where(function ($q) use ($userAccess, $RequestUserType, $AgencyID) {
+                        // $q->where('UserType', 0)->orWhere('UserType', 1);
+                        $q->whereIn('UserType', [0, 1, 4]);
+                    })
+                    ->where(function ($q) use ($userAccess, $RequestUserType, $AgencyID) {
                         if ($userAccess->UserType == 1 && $RequestUserType == 0) {
                             $q->where('id', $userAccess->id);
                         } else {
                             $q->where('AgencyID', $AgencyID);
                         }
-                    })->first();
+                    })
+                    ->first();
 
                 if (!$user || !Hash::check($request->password, $user->password)) {
                     return response()->json([
