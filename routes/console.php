@@ -19,3 +19,10 @@ Schedule::command('settlement:generate')
     ->withoutOverlapping(60)      // skip if a previous run is still going
     ->onOneServer()               // needs a cache driver with locks (redis/database/memcached)
     ->appendOutputTo(storage_path('logs/settlement.log'));
+
+// Support tickets: SLA warnings / breaches, auto-escalate to admin, auto-close resolved tickets
+Schedule::command('support:monitor-sla')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(10)      // skip if the previous run is still going
+    ->onOneServer()
+    ->appendOutputTo(storage_path('logs/support-sla.log'));

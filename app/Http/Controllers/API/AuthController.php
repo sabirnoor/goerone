@@ -420,12 +420,26 @@ class AuthController extends Controller
                         // $q->where('UserType', 0)->orWhere('UserType', 1);
                         $q->whereIn('UserType', [0, 1, 4]);
                     })
+                    // ->where(function ($q) use ($userAccess, $RequestUserType, $AgencyID) {
+                    //     if ($userAccess->UserType == 1 && $RequestUserType == 0) {
+                    //         $q->where('id', $userAccess->id);
+                    //     } else {
+                    //         $q->where('AgencyID', $AgencyID);
+                    //     }
+                    // })
                     ->where(function ($q) use ($userAccess, $RequestUserType, $AgencyID) {
-                        if ($userAccess->UserType == 1 && $RequestUserType == 0) {
-                            $q->where('id', $userAccess->id);
-                        } else {
-                            $q->where('AgencyID', $AgencyID);
-                        }
+                    if ($userAccess->UserType == 1 && $RequestUserType == 0) {
+                        // Allow either the agency owner ($userAccess->id) OR a staff user (UserType 4) under this AgencyID
+                        $q->where(function ($sub) use ($userAccess, $AgencyID) {
+                            $sub->where('id', $userAccess->id)
+                                ->orWhere(function ($staff) use ($AgencyID) {
+                                    $staff->where('UserType', 4)
+                                        ->where('AgencyID', $AgencyID);
+                                });
+                        });
+                    } else {
+                        $q->where('AgencyID', $AgencyID);
+                    }
                     })
                     ->first();
 

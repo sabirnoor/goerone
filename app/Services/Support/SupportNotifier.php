@@ -3,64 +3,99 @@
 namespace App\Services\Support;
 
 use App\Models\SupportTicket;
+use App\Services\NotifyMasterBellIcon;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Single hook point. Every notification the spec lists funnels through notify().
- * For now it only logs; add WhatsApp / mail / existing notification_master insert inside send().
+ * Single hook point for every support notification. Channel today: the in-app bell (NotifyMasterBellIcon).
+ * WhatsApp / mail: add them inside deliver() later - recipients and payload are already worked out here.
  *
- * recipients() already works out WHO should hear about each event, so later you only add the channel.
+ * Who is told (rules you gave):
+ *   - admin of the agency ........ every event on every ticket
+ *   - staff assigned to the ticket  every event on that ticket
+ *   - the store / customer ....... any activity on their ticket (except internal-only events)
+ * The person who did the action is never notified about their own action (ctx['by']).
+ * Internal notes never notify anyone outside staff (the caller does not even fire an event for them).
+ *
+ * notify() never throws, so it is safe inside the ticket workflow.
  */
 class SupportNotifier
 {
+    /** event => bell type key in config/notification_master.php (see config/notification_master.support_types.php) */
     public const EVENTS = [
-        'ticket_created', 'ticket_assigned', 'ticket_unassigned', 'new_message', 'status_changed',
-        'info_requested', 'resolution_proposed', 'resolution_rejected', 'resolved', 'closed', 'reopened',
-        'escalated', 'sla_warning', 'sla_breached',
+        'ticket_created' => 'support_ticket_created',
+        'ticket_assigned' => 'support_ticket_assigned',
+        'ticket_unassigned' => 'support_ticket_unassigned',
+        'new_message' => 'support_new_message',
+        'status_changed' => 'support_status_changed',
+        'info_requested' => 'support_info_requested',
+        'resolution_proposed' => 'support_resolution_proposed',
+        'resolution_rejected' => 'support_resolution_rejected',
+        'resolved' => 'support_resolved',
+        'closed' => 'support_closed',
+        'reopened' => 'support_reopened',
+        'escalated' => 'support_escalated',
+        'sla_warning' => 'support_sla_warning',
+        'sla_breached' => 'support_sla_breached',
     ];
 
+    /** staff-side events: the store / customer is not told about these */
+    private const INTERNAL_ONLY = ['ticket_unassigned', 'resolution_proposed', 'resolution_rejected', 'escalated', 'sla_warning', 'sla_breached'];
+
+    /** events that should only ever be sent once per person per ticket */
+    private const ONCE = ['sla_warning', 'sla_breached', 'escalated'];
+
+    /** @param array{by?: ?SupportActor} $ctx */
     public static function notify(string $event, SupportTicket $t, array $ctx = []): void
     {
         try {
-            foreach (self::recipients($event, $t, $ctx) as [$type, $id]) {
-                self::send($type, (int) $id, $event, $t, $ctx);
+            if (!isset(self::EVENTS[$event])) return;
+            $by = $ctx['by'] ?? null;
+
+            foreach (self::recipients($event, $t) as [$type, $id]) {
+                if ($by && $by->type === $type && (int) $by->id === (int) $id) continue;   // not about their own action
+                self::deliver($type, (int) $id, $event, $t);
             }
         } catch (\Throwable $e) {
-            Log::warning('support notify failed: ' . $e->getMessage());   // notifications must never break the workflow
+            Log::warning('support notify failed: ' . $e->getMessage());
         }
     }
 
-    /** @return array<int, array{0:string,1:int}>  [recipientType (admin|staff|store|customer), id] */
-    private static function recipients(string $event, SupportTicket $t, array $ctx): array
+    /** @return array<int, array{0:string,1:int}>  [bell recipient_type (admin|staff|store|customer), id] */
+    private static function recipients(string $event, SupportTicket $t): array
     {
-        $r = [];
-        $requester = $t->raised_by_type === 'store' ? ['store', $t->store_id] : ['customer', $t->customer_id];
-        $staff = $t->assigned_to ? ['staff', $t->assigned_to] : null;
-        $rm = $t->relation_manager_id ? ['staff', $t->relation_manager_id] : null;
-        $admin = ['admin', $t->AgencyID];
-
-        switch ($event) {
-            case 'ticket_created':      $r = [$requester, $staff, $rm]; break;
-            case 'ticket_assigned':     $r = [$staff, $requester]; break;
-            case 'ticket_unassigned':   $r = [$admin]; break;                    // nobody eligible -> tell admin
-            case 'new_message':         $r = ($ctx['from'] ?? '') === 'requester' ? [$staff] : [$requester]; break;
-            case 'status_changed':
-            case 'info_requested':
-            case 'resolved':
-            case 'closed':              $r = [$requester, $rm]; break;
-            case 'resolution_proposed': $r = [$admin]; break;                    // needs approval
-            case 'resolution_rejected': $r = [$staff]; break;
-            case 'reopened':            $r = [$staff, $rm, $admin]; break;
-            case 'escalated':           $r = [$admin, $staff, $rm, $requester]; break;
-            case 'sla_warning':         $r = [$staff]; break;
-            case 'sla_breached':        $r = [$staff, $rm, $admin]; break;
+        $r = [['admin', $t->AgencyID]];                                           // admin: all tickets (AgencyID == admin user id)
+        if ($t->assigned_to) $r[] = ['staff', $t->assigned_to];                   // assigned staff
+        if (!in_array($event, self::INTERNAL_ONLY, true)) {                       // requester: any activity
+            $r[] = $t->raised_by_type === 'store' ? ['store', $t->store_id] : ['customer', $t->customer_id];
         }
-        return array_values(array_filter($r, fn ($x) => $x && $x[1]));
+        return array_values(array_filter($r, fn ($x) => $x[1]));
     }
 
-    /** TODO: plug WhatsApp / mail / in-app (NotificationMasterController table) here. */
-    private static function send(string $type, int $id, string $event, SupportTicket $t, array $ctx): void
+    /** Bell today. WhatsApp / mail later: call your GoerOneNotifier here as well. */
+    private static function deliver(string $recipientType, int $recipientId, string $event, SupportTicket $t): void
     {
-        Log::debug("support:{$event} -> {$type}#{$id} ticket {$t->ticket_no}");
+        $payload = [
+            'ticket_id' => $t->id,
+            'ticket_no' => $t->ticket_no,
+            'subject' => $t->subject,
+            'status' => $t->status,
+            'status_label' => ucwords(str_replace('_', ' ', $t->status)),
+            'ticket_type' => $t->ticket_type,
+            'action_url' => self::urlFor($recipientType, $t->id),     // each audience lands on its own screen
+        ];
+
+        $dedupe = in_array($event, self::ONCE, true) ? "support:{$event}:{$t->id}:{$recipientType}:{$recipientId}" : null;
+
+        app(NotifyMasterBellIcon::class)->send(self::EVENTS[$event], $recipientType, $recipientId, (int) $t->AgencyID, $payload, $dedupe);
+    }
+
+    private static function urlFor(string $recipientType, int $ticketId): string
+    {
+        return match ($recipientType) {
+            'store' => "/store-panel/support/{$ticketId}",
+            'customer' => "/web/help-support/{$ticketId}",
+            default => "/support/tickets/{$ticketId}",                // admin + staff
+        };
     }
 }

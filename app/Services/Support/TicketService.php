@@ -56,9 +56,6 @@ class TicketService
         $leaf = $sub ?: $cat;
 
         foreach ([$cat, $leaf] as $c) {
-            if (!in_array($c->ticket_type, [$d['ticket_type'], 'both'], true)) {
-                throw new SupportException("'{$c->name}' cannot be raised as a {$d['ticket_type']}.");
-            }
             if (!in_array($c->applies_to, [$a->type, 'both'], true)) {
                 throw new SupportException("'{$c->name}' is not available for your account.");
             }
@@ -85,7 +82,7 @@ class TicketService
                     'description' => $d['description'],
                     'priority' => $leaf->default_priority ?: ($cat->default_priority ?: 'medium'),
                     'status' => SupportTicket::NEW,
-                    'department_id' => $leaf->department_id ?: $cat->department_id,   // from config, never from the request
+                    'department_id' => $cat->department_id,   // set on the category (sub-issues inherit); never from the request
                     // Relationship Manager: ONLY store tickets, snapshot of the store's CURRENT RM
                     'relation_manager_id' => $a->type === 'store' ? ($a->model->relation_manager ?: null) : null,
                     'related_module' => $module,
@@ -107,9 +104,9 @@ class TicketService
                     self::log($t, null, 'staff_assigned', null, $staffId, 'auto: ' . ($t->department?->assignment_strategy ?? 'rule'));
                 }
 
-                DB::afterCommit(function () use ($t, $staffId) {
-                    SupportNotifier::notify('ticket_created', $t);
-                    $staffId ? SupportNotifier::notify('ticket_assigned', $t) : SupportNotifier::notify('ticket_unassigned', $t);
+                DB::afterCommit(function () use ($t, $staffId, $a) {
+                    // one bell per person: assigned -> admin + that staff hear 'created'; nobody available -> admin hears 'unassigned'
+                    SupportNotifier::notify($staffId ? 'ticket_created' : 'ticket_unassigned', $t, ['by' => $a]);
                 });
 
                 return $t;
@@ -173,7 +170,7 @@ class TicketService
             }
 
             if (!$internal) {
-                DB::afterCommit(fn () => SupportNotifier::notify('new_message', $t, ['from' => $a->isRequester() ? 'requester' : 'staff']));
+                DB::afterCommit(fn () => SupportNotifier::notify('new_message', $t, ['by' => $a]));
             }
             return $m;
         });

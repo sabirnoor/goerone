@@ -34,7 +34,7 @@ class TicketWorkflow
         $t->status = $to;
         $t->save();
         TicketService::log($t, $a, 'status_changed', $from, $to, $remarks);
-        if ($notify) DB::afterCommit(fn () => SupportNotifier::notify('status_changed', $t));
+        if ($notify) DB::afterCommit(fn () => SupportNotifier::notify('status_changed', $t, ['by' => $a]));
     }
 
     private static function work(SupportActor $a, T $t): void
@@ -71,7 +71,7 @@ class TicketWorkflow
             $t->save();
             TicketService::log($t, $a, 'staff_assigned', $old, $userId, $remarks);
             if ($t->status === T::NEW) self::move($t, T::ASSIGNED, $a, null, false);
-            DB::afterCommit(fn () => SupportNotifier::notify('ticket_assigned', $t));
+            DB::afterCommit(fn () => SupportNotifier::notify('ticket_assigned', $t, ['by' => $a]));
         });
     }
 
@@ -92,7 +92,7 @@ class TicketWorkflow
             self::move($t, $to, $a, $remarks);
             if ($to !== T::IN_PROGRESS) {
                 TicketService::log($t, $a, 'info_requested', null, $remarks);
-                DB::afterCommit(fn () => SupportNotifier::notify('info_requested', $t));
+                DB::afterCommit(fn () => SupportNotifier::notify('info_requested', $t, ['by' => $a]));
             }
         });
     }
@@ -135,7 +135,7 @@ class TicketWorkflow
             if ($t->requires_admin_approval && !$a->isAdmin()) {
                 self::move($t, T::RESOLUTION_PROPOSED, $a, 'awaiting admin approval', false);
                 TicketService::log($t, $a, 'resolution_submitted', null, $details);
-                DB::afterCommit(fn () => SupportNotifier::notify('resolution_proposed', $t));
+                DB::afterCommit(fn () => SupportNotifier::notify('resolution_proposed', $t, ['by' => $a]));
                 return;
             }
             self::finishResolved($t, $a, $a->isAdmin() ? $a->id : null);
@@ -160,7 +160,7 @@ class TicketWorkflow
         DB::transaction(function () use ($a, $t, $remarks) {
             self::move($t, T::IN_PROGRESS, $a, 'resolution rejected: ' . $remarks, false);
             TicketService::log($t, $a, 'resolution_rejected', null, null, $remarks);
-            DB::afterCommit(fn () => SupportNotifier::notify('resolution_rejected', $t));
+            DB::afterCommit(fn () => SupportNotifier::notify('resolution_rejected', $t, ['by' => $a]));
         });
     }
 
@@ -168,7 +168,7 @@ class TicketWorkflow
     {
         self::move($t, T::RESOLVED, $a, null, false);
         $t->update(['resolved_at' => now(), 'approved_by' => $approvedBy]);
-        DB::afterCommit(fn () => SupportNotifier::notify('resolved', $t));
+        DB::afterCommit(fn () => SupportNotifier::notify('resolved', $t, ['by' => $a]));
     }
 
     /** Closure conditions: must be Resolved, with resolution details, and (if configured) admin-approved. */
@@ -185,7 +185,7 @@ class TicketWorkflow
         DB::transaction(function () use ($a, $t, $remarks, $auto) {
             self::move($t, T::CLOSED, $auto ? null : $a, $remarks ?: ($auto ? 'auto-closed, no reopen' : null), false);
             $t->update(['closed_at' => now()]);
-            DB::afterCommit(fn () => SupportNotifier::notify('closed', $t));
+            DB::afterCommit(fn () => SupportNotifier::notify('closed', $t, ['by' => $a]));
         });
     }
 
@@ -211,7 +211,7 @@ class TicketWorkflow
             SlaService::start($t);
             $t->save();
             TicketService::log($t, $a, 'reopened', null, $t->reopen_count, $reason);
-            DB::afterCommit(fn () => SupportNotifier::notify('reopened', $t));
+            DB::afterCommit(fn () => SupportNotifier::notify('reopened', $t, ['by' => $a]));
 
             if ($rule && $rule->escalate_after_reopens > 0 && $t->reopen_count >= $rule->escalate_after_reopens) {
                 self::escalate(null, $t, "reopened {$t->reopen_count} times");
@@ -232,7 +232,7 @@ class TicketWorkflow
             self::move($t, T::ESCALATED, $a, $reason, false);
             $t->update(['escalated_to' => $t->AgencyID, 'escalated_at' => now()]);   // AgencyID == the admin user id
             TicketService::log($t, $a, 'escalated', $t->assigned_to, $t->AgencyID, $reason);
-            DB::afterCommit(fn () => SupportNotifier::notify('escalated', $t));
+            DB::afterCommit(fn () => SupportNotifier::notify('escalated', $t, ['by' => $a]));
         });
     }
 }

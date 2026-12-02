@@ -101,7 +101,11 @@ class StoreController extends Controller
                     ->where(function ($query) use ($user) {
                         if ($user->UserType == 1) {
                             $query->where('stores.AgencyID', $user->id);
-                        } else {
+                        } elseif ((int) $user->UserType === 4) {
+                        $query->where('stores.AgencyID', $user->AgencyID)
+                            ->where('stores.relation_manager', $user->id);
+                        }
+                         else {
                             $query->where(function ($q) use ($user) {
                                 $q->where('stores.UserSysId', $user->id)
                                     ->orWhere('stores.id', $user->id);
@@ -455,9 +459,15 @@ class StoreController extends Controller
                     ? $request->user()->id
                     : $request->user()->AgencyID;
 
+                // $userCheck = User::where('AgencyID', $AgencyID)
+                //     ->where('mobile', $request->phone)
+                //     ->first();
                 $userCheck = User::where('AgencyID', $AgencyID)
-                    ->where('mobile', $request->phone)
-                    ->first();
+                ->where(function ($query) use ($request) {
+                    $query->where('mobile', $request->phone)
+                        ->orWhere('email', strtolower($request->email));
+                })
+                ->first();
 
                 $storeData = [
                     'AgencyID' => $AgencyID,
