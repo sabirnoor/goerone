@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Support\RewardOffer;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
@@ -514,6 +515,75 @@ class LoyaltyReward extends Model
             return $storeRewards
                 ->sortByDesc(fn ($reward) => self::effectiveCustomerValue($reward))
                 ->first();
+        });
+    }
+
+    public static function getMembershipOffersForStores(array $storeIds, $AgencyID = null, array $ownedProgramIds = [])
+    {
+        if (empty($storeIds)) {
+            return collect();
+        }
+
+        $now = Carbon::now();
+        $owned = array_map('intval', $ownedProgramIds);
+
+        $query = LoyaltyReward::select(
+            'reward.reward_id', 'reward.program_id', 'stores_mapping.stores_id',
+            'reward.dealtype', 'reward.dealvalue', 'reward.custvalue',
+            'reward.rewardtype', 'reward.rewardvalue', 'reward.ordervalue',
+            'reward.max_reward_value', 'reward.maxdiscount_slabs', 'reward.discount_enabled',
+            'reward.goerone_discount_type', 'reward.goerone_discount_source',
+            'reward.store_disc_type', 'reward.store_disc_value', 'reward.store_maxdiscount_slabs',
+            'loyalty_program.program_name'                                   
+        )
+            ->join('stores_mapping', function ($join) {
+                $join->on('stores_mapping.reward_id', '=', 'reward.reward_id')
+                    ->where('stores_mapping.isdelete', 0);
+            })
+            ->leftJoin('loyalty_program', 'loyalty_program.program_id', '=', 'reward.program_id')
+            ->whereIn('stores_mapping.stores_id', $storeIds)
+            ->where('reward.is_active', 1)
+            ->where(fn ($q) => $q->whereNull('reward.start_date')->orWhere('reward.start_date', '<=', $now))
+            ->where(fn ($q) => $q->whereNull('reward.end_date')->orWhere('reward.end_date', '>=', $now));
+
+        if (!empty($AgencyID)) {
+            $query->where('reward.AgencyID', $AgencyID);
+        }
+
+        return $query->get()->groupBy('stores_id')->map(function ($storeRewards) use ($owned) {
+            $offers = [];
+
+            foreach ($storeRewards->groupBy('program_id') as $programId => $rewards) {
+                $best = null;
+                $bestKey = null;
+                foreach ($rewards as $r) {
+                    $h = RewardOffer::headline($r);
+                    if (!$h) continue;
+                    $key = [$h['potential'], $h['pct']];
+                    if ($best === null || $key > $bestKey) {
+                        $best = ['r' => $r, 'h' => $h];
+                        $bestKey = $key;
+                    }
+                }
+                if (!$best) continue;
+
+                $offers[] = [
+                    'programId'    => $programId === '' ? null : (int) $programId,
+                    'name'         => $best['r']->program_name ?: 'All members', // ⚠️ for program_id = null
+                    'label'        => $best['h']['label'],
+                    'discountText' => $best['h']['discountText'],
+                    'cashbackText' => $best['h']['cashbackText'],
+                    'minOrderValue'=> (float) $best['r']->ordervalue,
+                    'rewardId'     => $best['r']->reward_id,
+                    'isActive'     => in_array((int) $programId, $owned, true),
+                    '_potential'   => $best['h']['potential'],
+                ];
+            }
+
+            // member's own memberships first, then biggest offer
+            usort($offers, fn ($a, $b) => [$b['isActive'], $b['_potential']] <=> [$a['isActive'], $a['_potential']]);
+
+            return array_map(function ($o) { unset($o['_potential']); return $o; }, $offers);
         });
     }
 

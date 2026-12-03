@@ -921,192 +921,137 @@ class StoreController extends Controller
             $user = $request->user();
             $AgencyID = $user->UserType == 1 ? $user->id : $user->AgencyID;
 
-            $membershipProgramId = null;
-
+            // $membershipProgramId = null;
+            $ownedProgramIds = [];
             if ((int) $user->UserType !== 1) {
-                $membershipProgramId = DB::table('user_card')
-                    ->join('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
-                    ->where('user_card.user_id', $user->id)
-                    ->where('user_card.AgencyID', $AgencyID)
-                    ->where('user_card.status', 'active')
-                    ->value('loyalty_card.program_id');
-            }
+            $ownedProgramIds = DB::table('user_card')
+                ->join('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
+                ->where('user_card.user_id', $user->id)
+                ->where('user_card.AgencyID', $AgencyID)
+                ->where('user_card.status', 'active')
+                ->pluck('loyalty_card.program_id')
+                ->map(fn ($v) => (int) $v)->all();
+        }
+        // $membershipProgramId = $ownedProgramIds[0] ?? null;
 
-            /*
-         * ---------------------------------------------------------
-         * Bounding Box
-         * ---------------------------------------------------------
-         *
-         * This is only a performance optimization.
-         * The actual radius is still checked using Haversine below.
-         */
-
-            $latDelta = $radius / 111.0;
-            $cosLat = max(abs(cos(deg2rad($lat))), 0.000001);
-            $lonDelta = $radius / (111.0 * $cosLat);
-            $minLat = max(-90, $lat - $latDelta);
-            $maxLat = min(90, $lat + $latDelta);
-            $minLon = $lon - $lonDelta;
-            $maxLon = $lon + $lonDelta;
-
-            /*
-         * ---------------------------------------------------------
-         * Base Query
-         * ---------------------------------------------------------
-         */
-
-            $query = Store::query()
-                ->select([
-                    'stores.id',
-                    'stores.store_name',
-                    'stores.store_logo',
-                    'stores.address',
-                    'stores.description',
-                    'stores.vendor_category',
-                    'stores.lat',
-                    'stores.lon',
-                    'stores.placeId',
-                    'stores.city',
-                    'stores.is_halal',
-                    'stores.food_type',
-                    'stores.alcohol_allowed',
-                ])
-                ->whereNotNull('stores.lat')
-                ->whereNotNull('stores.lon')
-                ->where('stores.is_active', 1) // inactive stores are never shown in search
-                ->where('stores.registration_status', Store::STATUS_APPROVED) // draft / pending / rejected never shown
-                ->where('stores.AgencyID', $AgencyID)
-                ->whereBetween('stores.lat', [$minLat, $maxLat])
-                ->whereBetween('stores.lon', [$minLon, $maxLon]);
-
-            /*
-         * ---------------------------------------------------------
-         * Category Filter
-         * ---------------------------------------------------------
-         */
-
-            if ($category !== '') {
-                $query->where('stores.vendor_category', $category);
-            }
-
-            /*
-         * ---------------------------------------------------------
-         * Exact Haversine Distance
-         * ---------------------------------------------------------
-         *
-         * Distance is returned as distance_km.
-         */
-            $query->selectRaw($this->haversineExpression('stores.lat', 'stores.lon'), [$lat, $lon, $lat]);
-            /*
-         * ---------------------------------------------------------
-         * Exact Radius Filter
-         * ---------------------------------------------------------
-         *
-         * Bounding box alone is not enough.
-         * This ensures stores are actually within
-         * the requested radius.
-         */
-            $query->having('distance_km', '<=', $radius);
-            /*
-         * ---------------------------------------------------------
-         * Sorting
-         * ---------------------------------------------------------
-         *
-         * Nearest store first.
-         * ID provides stable ordering when distances are equal.
-         */
-
-            $query->orderBy('distance_km', 'asc')->orderBy('stores.id', 'asc');
-            /*
-         * ---------------------------------------------------------
-         * Pagination
-         * ---------------------------------------------------------
-         */
-
-            $rows = $query->offset($offset)->limit($limit + 1)->get();
-            $hasMore = $rows->count() > $limit;
-
-            if ($hasMore) {
-                $rows = $rows->take($limit);
-            }
-
-            /*
-         * ---------------------------------------------------------
-         * Categories
-         * ---------------------------------------------------------
-         */
-
-            // $categories = collect(self::VENDOR_CATEGORIES)->values();
-            // $categories = VendorCategory::active()->orderBy('sort_order')->orderBy('name')->pluck('name')->values();
-            $catRows = VendorCategory::active()->orderBy('sort_order')->orderBy('name')->get(['name', 'icon']);
-            $categories = $catRows->pluck('name')->values();
-            // name => icon url (only categories that have an icon); (object) so an empty map is {} in JSON, not []
-            $categoryIcons = (object) $catRows->filter(fn($r) => $r->icon)->pluck('icon', 'name')->all();
-            /*
+        /*
         * ---------------------------------------------------------
-        * No Stores Found
-        * ---------------------------------------------------------
-        *
-        * If a category was selected, return a category-specific
-        * message. Otherwise, return the general service-area message.
-        *
-        * Only show the message on the first page.
+        * Bounding Box
+        * --------------------------------------------------------
+        * This is only a performance optimization.
+        * The actual radius is still checked using Haversine below.
         */
 
-            if ($rows->isEmpty() && $offset === 0) {
-                $message = $category !== '' ? self::NO_CATEGORY_MESSAGE : self::NO_SERVICE_MESSAGE;
+        $latDelta = $radius / 111.0;
+        $cosLat = max(abs(cos(deg2rad($lat))), 0.000001);
+        $lonDelta = $radius / (111.0 * $cosLat);
+        $minLat = max(-90, $lat - $latDelta);
+        $maxLat = min(90, $lat + $latDelta);
+        $minLon = $lon - $lonDelta;
+        $maxLon = $lon + $lonDelta;
 
-                return $this->jsonSuccess(
-                    $message,
-                    [
-                        'items' => [],
-                        'nextOffset' => null,
-                        'radiusKm' => $radius,
-                        'categories' => $categories,
-                        'categoryIcons' => $categoryIcons,
-                    ]
-                );
-            }
+        // Base Query
+        $query = Store::query()
+            ->select([
+                'stores.id',
+                'stores.store_name',
+                'stores.store_logo',
+                'stores.address',
+                'stores.description',
+                'stores.vendor_category',
+                'stores.lat',
+                'stores.lon',
+                'stores.placeId',
+                'stores.city',
+                'stores.is_halal',
+                'stores.food_type',
+                'stores.alcohol_allowed',
+            ])
+            ->whereNotNull('stores.lat')
+            ->whereNotNull('stores.lon')
+            ->where('stores.is_active', 1) // inactive stores are never shown in search
+            ->where('stores.registration_status', Store::STATUS_APPROVED) // draft / pending / rejected never shown
+            ->where('stores.AgencyID', $AgencyID)
+            ->whereBetween('stores.lat', [$minLat, $maxLat])
+            ->whereBetween('stores.lon', [$minLon, $maxLon]);
 
-            /*
-         * ---------------------------------------------------------
-         * Rewards
-         * ---------------------------------------------------------
-         */
+        // Category Filter
+        if ($category !== '') {
+            $query->where('stores.vendor_category', $category);
+        }
+        // Exact Haversine Distance
+        // Distance is returned as distance_km.
+        $query->selectRaw($this->haversineExpression('stores.lat', 'stores.lon'), [$lat, $lon, $lat]);
+        
+        // * Exact Radius Filter
+        // * Bounding box alone is not enough.
+        // * This ensures stores are actually within
+        // * the requested radius.
+        $query->having('distance_km', '<=', $radius);
 
-            $rewardMap = LoyaltyReward::getBestRewardsForStores(
-                $rows->pluck('id')->toArray(),
-                $AgencyID,
-                $membershipProgramId
-            );
+        //  Sorting
+        //  Nearest store first.
+        //  ID provides stable ordering when distances are equal.
+        $query->orderBy('distance_km', 'asc')->orderBy('stores.id', 'asc');
+        
+        // Pagination
+        $rows = $query->offset($offset)->limit($limit + 1)->get();
+        $hasMore = $rows->count() > $limit;
+        if ($hasMore) { $rows = $rows->take($limit);}
 
-            /*
-         * ---------------------------------------------------------
-         * Format Stores
-         * ---------------------------------------------------------
-         */
+        // Categories
+        $catRows = VendorCategory::active()->orderBy('sort_order')->orderBy('name')->get(['name', 'icon']);
+        $categories = $catRows->pluck('name')->values();
+        // name => icon url (only categories that have an icon); (object) so an empty map is {} in JSON, not []
+        $categoryIcons = (object) $catRows->filter(fn($r) => $r->icon)->pluck('icon', 'name')->all();
+        
+        // No Stores Found
+        // If a category was selected, return a category-specific
+        // message. Otherwise, return the general service-area message.
+        // Only show the message on the first page.
 
-            $items = $rows->map(fn($store) => $this->formatStore($store, false, $rewardMap))->values();
+        if ($rows->isEmpty() && $offset === 0) {
+            $message = $category !== '' ? self::NO_CATEGORY_MESSAGE : self::NO_SERVICE_MESSAGE;
 
             return $this->jsonSuccess(
-                'Stores fetched successfully.',
+            $message,
                 [
-                    'items' => $items,
-                    'nextOffset' => $hasMore ? $offset + $limit : null,
+                    'items' => [],
+                    'nextOffset' => null,
                     'radiusKm' => $radius,
                     'categories' => $categories,
                     'categoryIcons' => $categoryIcons,
                 ]
             );
+        }
+
+        // Rewards
+        $ids = $rows->pluck('id')->toArray();
+        // $rewardMap = LoyaltyReward::getBestRewardsForStores($ids, $AgencyID, $membershipProgramId);
+        $offerMap  = LoyaltyReward::getMembershipOffersForStores($ids, $AgencyID, $ownedProgramIds);
+
+        // Format Stores
+        $items = $rows->map(fn($store) => $this->formatStore($store, false, $offerMap))->values();
+
+        return $this->jsonSuccess(
+            'Stores fetched successfully.',
+            [
+                'items' => $items,
+                'nextOffset' => $hasMore ? $offset + $limit : null,
+                'radiusKm' => $radius,
+                'categories' => $categories,
+                'categoryIcons' => $categoryIcons,
+            ]
+        );
         } catch (\Throwable $th) {
-            return $this->jsonError($th->getMessage());
+        return $this->jsonError($th->getMessage());
         }
     }
 
     /**
-     * Shared Haversine SQL fragment (used by both discover's optional distance
-     * calc and nearby's radius filter). Bindings order is always [lat, lon, lat].
-     */
+    * Shared Haversine SQL fragment (used by both discover's optional distance
+    * calc and nearby's radius filter). Bindings order is always [lat, lon, lat].
+    */
     private function haversineExpression(string $latColumn = 'lat', string $lonColumn = 'lon'): string
     {
         return "(6371 * acos(
@@ -1114,7 +1059,7 @@ class StoreController extends Controller
             cos(radians(?)) * cos(radians({$latColumn})) * cos(radians({$lonColumn}) - radians(?))
             + sin(radians(?)) * sin(radians({$latColumn}))
         ))
-    )) AS distance_km";
+        )) AS distance_km";
     }
 
     private function jsonSuccess(string $message, array $data, int $status = 200)
@@ -1136,94 +1081,44 @@ class StoreController extends Controller
     /**
      * Common store response formatter.
      */
-    private function formatStore($store, bool $discover = false, $rewardMap = null): array
+    private function formatStore($store, bool $discover = false, $offerMap = null): array
     {
-        $address = $store->address;
-        /*
+    $address = $store->address;
+    /*
     |--------------------------------------------------------------------------
     | Discover address fallback
     |--------------------------------------------------------------------------
     */
-        if ($discover) {
-
-            $trimmedAddress = trim((string) $address);
-            if ($address === null || $trimmedAddress === '' || strtolower($trimmedAddress) === 'null') {
-                $address = $store->cityName;
-            }
+    if ($discover) {
+        $trimmedAddress = trim((string) $address);
+        if ($address === null || $trimmedAddress === '' || strtolower($trimmedAddress) === 'null') {
+            $address = $store->cityName;
         }
+    }
 
-        /*
-    |--------------------------------------------------------------------------
-    | Best reward for this store (if any)
-    |--------------------------------------------------------------------------
-    */
-
-        $reward = $rewardMap ? $rewardMap->get($store->id) : null;
-        $discount = null;
-
-        if ($reward) {
-            $slabs = $reward->maxdiscount_slabs ?? null;
-            if (is_string($slabs)) {
-                $slabs = json_decode($slabs, true); // raw DB row → JSON string; model with $casts → already an array
-            }
-            // Store discount slabs (same decoding as the GoerOne slabs)
-            $storeSlabs = $reward->store_maxdiscount_slabs;
-            if (is_string($storeSlabs)) {
-                $storeSlabs = json_decode($storeSlabs, true);
-            }
-
-            $hasGoeroneSlabs = is_array($slabs) && !empty($slabs);
-            $hasStoreSlabs   = is_array($storeSlabs) && !empty($storeSlabs);
-
-            // A reward without slabs is incomplete → no discount is shown for it
-            if (is_array($slabs) && !empty($slabs)) {
-                $discount = [
-                    'rewardId'          => $reward->reward_id,
-                    'dealType'          => (int) $reward->dealtype,   // 0 = percentage, 1 = fixed amount
-                    'dealValue'         => (float) $reward->dealvalue,
-                    'rewardType'        => (int) $reward->rewardtype, // 0 = percentage, 1 = fixed amount
-                    'rewardValue'       => (float) $reward->rewardvalue,
-                    'minOrderValue'     => (float) $reward->ordervalue,
-                    'startDate'         => $reward->start_date,
-                    'endDate'           => $reward->end_date,
-                    'maxdiscount_slabs' => $hasGoeroneSlabs ? array_values($slabs) : [],      // [{from, to, max_discount}, ...]
-                    'custvalue'         => (float) $reward->custvalue,
-                    'ownervalue'        => (float) $reward->ownervalue,
-                    'max_reward_value'  => (float) $reward->max_reward_value,
-                    // 0 = GoerOne, 1 = Store, 2 = Both, null = no customer discount
-                    'discountEnabled'   => $reward->discount_enabled === null ? null : (int) $reward->discount_enabled,
-                    // GoerOne discount
-                    'goeroneDiscountType' => (int) $reward->goerone_discount_type, // 0 = percentage, 1 = fixed amount
-                    // Store discount
-                    'storeDiscType'     => (int) $reward->store_disc_type,   // 0 = percentage, 1 = fixed amount
-                    'storeDiscValue'    => (float) $reward->store_disc_value,
-                    'store_maxdiscount_slabs' => $hasStoreSlabs ? array_values($storeSlabs) : [],
-                ];
-            }
-        }
-
-        return [
-            'id'          => $store->id,
-            'name'        => $store->store_name,
-            'logo'        => $store->store_logo,
-            'address'     => $address,
-            'description' => $store->description,
-            'category'    => $store->vendor_category,
-            'lat'         => $store->lat,
-            'lon'         => $store->lon,
-            'placeId'     => $store->placeId,
-            'distanceKm' => isset($store->distance_km)
-                && $store->distance_km !== null
-                ? round((float) $store->distance_km, 2) : null,
-            'rating'      => null,
-            'reviewCount' => 0,
-            'discount'    => $discount,
-            'is_halal'        => (bool) ($store->is_halal ?? false),
-            'food_type'       => $store->food_type ?? null,
-            'alcohol_allowed' => (bool) ($store->alcohol_allowed ?? false),
-            'platform_fee'       => (float) ($store->platform_fee ?? 0),
-            'platform_fee_payer' => $store->platform_fee_payer ?? 'store',
-        ];
+    return [
+        'id'          => $store->id,
+        'name'        => $store->store_name,
+        'logo'        => $store->store_logo,
+        'address'     => $address,
+        'description' => $store->description,
+        'category'    => $store->vendor_category,
+        'lat'         => $store->lat,
+        'lon'         => $store->lon,
+        'placeId'     => $store->placeId,
+        'distanceKm' => isset($store->distance_km)
+            && $store->distance_km !== null
+            ? round((float) $store->distance_km, 2) : null,
+        'rating'      => null,
+        'reviewCount' => 0,
+        'membershipOffers' => $offerMap ? ($offerMap->get($store->id) ?? []) : [],
+        'is_halal'        => (bool) ($store->is_halal ?? false),
+        'food_type'       => $store->food_type ?? null,
+        'alcohol_allowed' => (bool) ($store->alcohol_allowed ?? false),
+        'platform_fee'       => (float) ($store->platform_fee ?? 0),
+        'platform_fee_payer' => $store->platform_fee_payer ?? 'store',
+        'has_delivery' => false
+    ];
     }
 
     public function createQr(Request $request)
