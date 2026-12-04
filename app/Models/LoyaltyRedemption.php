@@ -16,61 +16,138 @@ class LoyaltyRedemption extends Model
     {
         return $this->belongsTo(StoreSettlements::class, 'settlement_id');
     }
+    // public static function getloyaltyRedemtion($User, $perPage, $post = array())
+    // {
+    //     // $responsedata = LoyaltyRedemption::select(
+    //     //     'redemption.*',
+    //     //     'users.fname',
+    //     //     'users.lname',
+    //     //     'users.title',
+    //     //     'users.name',
+    //     //     'users.UserType',
+    //     //     'reward.reward_name',
+    //     //     'reward.description'
+    //     // )->leftjoin('reward', 'reward.reward_id', '=', 'redemption.reward_id')
+    //     //     ->leftjoin('users', 'users.id', '=', 'redemption.user_id')
+    //     //     ->where(function ($query) use ($User) {
+    //     //         if ($User->UserType == 1) {
+    //     //             $query->where('redemption.AgencyID', $User->id);
+    //     //         } else {
+    //     //             $query->where('redemption.UserSysId', $User->id);
+    //     //         }
+    //     //     })->orderBy('redemption.redemption_date', 'DESC')->paginate($perPage);
+
+
+    //     // $responsedata = LoyaltyRedemption::select(
+    //     //     'redemption.*',
+    //     //     'users.fname',
+    //     //     'users.lname',
+    //     //     'users.title',
+    //     //     'users.name',
+    //     //     'users.UserType',
+    //     //     'stores_mapping.store_name',
+    //     //     'reward.reward_name',
+    //     //     'reward.description'
+    //     // )
+    //     //     ->join('stores_mapping', function ($join) use ($post) {
+    //     //         if ($post['stores_id'] > 0) {
+    //     //             $join->on('stores_mapping.reward_id', '=', 'redemption.reward_id')
+    //     //                 ->where('stores_mapping.stores_id', $post['stores_id'])
+    //     //                 ->where('stores_mapping.AgencyID', $post['AgencyID'])
+    //     //                 ->where('stores_mapping.isdelete', 0);
+    //     //         }
+    //     //     })
+    //     //     ->where(function ($query) use ($post) {
+    //     //         if ($post['stores_id'] > 0) {
+    //     //             $query->where('redemption.stores_id', $post['stores_id']);
+    //     //         }
+    //     //     })->leftJoin('reward', 'reward.reward_id', '=', 'redemption.reward_id')
+    //     //     ->leftJoin('users', 'users.id', '=', 'redemption.user_id')
+    //     //     ->where(function ($query) use ($User) {
+    //     //         if ($User->UserType == 1) {
+    //     //             $query->where('redemption.AgencyID', $User->id);
+    //     //         } else {
+    //     //             $query->where('redemption.UserSysId', $User->id);
+    //     //         }
+    //     //     })->groupBy('redemption.redemption_id')
+    //     //     ->orderBy('redemption.redemption_date', 'DESC')->paginate($perPage);
+    //     $AgencyID = ($User->UserType == 1) ? $User->id : $User->AgencyID;
+    //     $responsedata = LoyaltyRedemption::select(
+    //         'redemption.*',
+    //         'users.mobile',
+    //         'users.email',
+    //         'users.fname',
+    //         'users.lname',
+    //         'users.title',
+    //         'users.name',
+    //         'users.UserType',
+    //         'stores.store_name',
+    //         'stores.vendortype',
+    //         'reward.reward_name',
+    //         'reward.description',
+    //         // 'reward_wallet_temp.points as CashBackPending',
+    //         // 'reward_wallet.points as CashBackApproved',
+    //     ) // Single amount: approved if present, otherwise pending, otherwise 0
+    //         // ->selectRaw('
+    //         //     CASE
+    //         //         WHEN COALESCE(reward_wallet.points, 0) > 0 THEN reward_wallet.points
+    //         //         WHEN reward_wallet_temp.status = PENDING AND COALESCE(reward_wallet_temp.points, 0) > 0 THEN reward_wallet_temp.points
+    //         //         ELSE 0
+    //         //     END AS CashBack
+    //         // ')
+    //         // // Status: 1 = approved, 0 = pending, NULL = no cashback
+    //         // ->selectRaw('
+    //         //     CASE
+    //         //         WHEN COALESCE(reward_wallet.points, 0) > 0 THEN 1
+    //         //         WHEN reward_wallet_temp.status = PENDING AND COALESCE(reward_wallet_temp.points, 0) > 0 THEN 0
+    //         //         ELSE 0
+    //         //     END AS cashbackstatus
+    //         // ')
+
+    //         ->selectRaw('
+    //             CASE
+    //                 WHEN COALESCE(reward_wallet.points, 0) > 0
+    //                     THEN reward_wallet.points
+    //                 WHEN reward_wallet_temp.status = ?
+    //                     AND COALESCE(reward_wallet_temp.points, 0) > 0
+    //                     THEN reward_wallet_temp.points
+    //                 ELSE 0
+    //             END AS CashBack
+    //         ', ['PENDING'])
+
+    //         ->selectRaw('
+    //             CASE
+    //                 WHEN COALESCE(reward_wallet.points, 0) > 0
+    //                     THEN 1
+    //                 WHEN reward_wallet_temp.status = ?
+    //                     AND COALESCE(reward_wallet_temp.points, 0) > 0
+    //                     THEN 0
+    //                 ELSE 0
+    //             END AS cashbackstatus
+    //         ', ['PENDING'])
+    //         ->leftJoin('stores', 'stores.id', '=', 'redemption.stores_id')
+    //         ->where(function ($query) use ($post) {
+    //             if ($post['stores_id'] > 0) {
+    //                 $query->where('redemption.stores_id', $post['stores_id']);
+    //             }
+    //         })->leftJoin('reward', 'reward.reward_id', '=', 'redemption.reward_id')
+    //         ->leftJoin('users', 'users.id', '=', 'redemption.user_id')
+    //         ->leftJoin('reward_wallet_temp', 'reward_wallet_temp.redemption_id', '=', 'redemption.redemption_id')
+    //         ->leftJoin('reward_wallet', 'reward_wallet.redemption_id', '=', 'redemption.redemption_id')
+    //         ->where(function ($query) use ($User) {
+    //             if ($User->UserType == 1) {
+    //                 $query->where('redemption.AgencyID', $User->id);
+    //             } else {
+    //                 $query->where('redemption.UserSysId', $User->id);
+    //             }
+    //         })->where('redemption.AgencyID', $AgencyID)->groupBy('redemption.redemption_id')
+    //         ->orderBy('redemption.redemption_date', 'DESC')->paginate($perPage);
+    //     // ->toRawSql();
+    //     // pr($responsedata);die;
+    //     return $responsedata;
+    // }
     public static function getloyaltyRedemtion($User, $perPage, $post = array())
     {
-        // $responsedata = LoyaltyRedemption::select(
-        //     'redemption.*',
-        //     'users.fname',
-        //     'users.lname',
-        //     'users.title',
-        //     'users.name',
-        //     'users.UserType',
-        //     'reward.reward_name',
-        //     'reward.description'
-        // )->leftjoin('reward', 'reward.reward_id', '=', 'redemption.reward_id')
-        //     ->leftjoin('users', 'users.id', '=', 'redemption.user_id')
-        //     ->where(function ($query) use ($User) {
-        //         if ($User->UserType == 1) {
-        //             $query->where('redemption.AgencyID', $User->id);
-        //         } else {
-        //             $query->where('redemption.UserSysId', $User->id);
-        //         }
-        //     })->orderBy('redemption.redemption_date', 'DESC')->paginate($perPage);
-
-
-        // $responsedata = LoyaltyRedemption::select(
-        //     'redemption.*',
-        //     'users.fname',
-        //     'users.lname',
-        //     'users.title',
-        //     'users.name',
-        //     'users.UserType',
-        //     'stores_mapping.store_name',
-        //     'reward.reward_name',
-        //     'reward.description'
-        // )
-        //     ->join('stores_mapping', function ($join) use ($post) {
-        //         if ($post['stores_id'] > 0) {
-        //             $join->on('stores_mapping.reward_id', '=', 'redemption.reward_id')
-        //                 ->where('stores_mapping.stores_id', $post['stores_id'])
-        //                 ->where('stores_mapping.AgencyID', $post['AgencyID'])
-        //                 ->where('stores_mapping.isdelete', 0);
-        //         }
-        //     })
-        //     ->where(function ($query) use ($post) {
-        //         if ($post['stores_id'] > 0) {
-        //             $query->where('redemption.stores_id', $post['stores_id']);
-        //         }
-        //     })->leftJoin('reward', 'reward.reward_id', '=', 'redemption.reward_id')
-        //     ->leftJoin('users', 'users.id', '=', 'redemption.user_id')
-        //     ->where(function ($query) use ($User) {
-        //         if ($User->UserType == 1) {
-        //             $query->where('redemption.AgencyID', $User->id);
-        //         } else {
-        //             $query->where('redemption.UserSysId', $User->id);
-        //         }
-        //     })->groupBy('redemption.redemption_id')
-        //     ->orderBy('redemption.redemption_date', 'DESC')->paginate($perPage);
         $AgencyID = ($User->UserType == 1) ? $User->id : $User->AgencyID;
         $responsedata = LoyaltyRedemption::select(
             'redemption.*',
@@ -85,27 +162,15 @@ class LoyaltyRedemption extends Model
             'stores.vendortype',
             'reward.reward_name',
             'reward.description',
-            // 'reward_wallet_temp.points as CashBackPending',
-            // 'reward_wallet.points as CashBackApproved',
-        ) // Single amount: approved if present, otherwise pending, otherwise 0
-            // ->selectRaw('
-            //     CASE
-            //         WHEN COALESCE(reward_wallet.points, 0) > 0 THEN reward_wallet.points
-            //         WHEN reward_wallet_temp.status = PENDING AND COALESCE(reward_wallet_temp.points, 0) > 0 THEN reward_wallet_temp.points
-            //         ELSE 0
-            //     END AS CashBack
-            // ')
-            // // Status: 1 = approved, 0 = pending, NULL = no cashback
-            // ->selectRaw('
-            //     CASE
-            //         WHEN COALESCE(reward_wallet.points, 0) > 0 THEN 1
-            //         WHEN reward_wallet_temp.status = PENDING AND COALESCE(reward_wallet_temp.points, 0) > 0 THEN 0
-            //         ELSE 0
-            //     END AS cashbackstatus
-            // ')
-
+            'reward_scratch_cards.id as scratch_card_id',
+            'reward_scratch_cards.expires_at as scratch_expires_at',
+        )
+            // Single amount: hidden while a scratch card is open/expired, else approved if present,
+            // otherwise pending, otherwise 0
             ->selectRaw('
                 CASE
+                    WHEN reward_scratch_cards.status IN (?, ?)
+                        THEN 0
                     WHEN COALESCE(reward_wallet.points, 0) > 0
                         THEN reward_wallet.points
                     WHEN reward_wallet_temp.status = ?
@@ -113,10 +178,11 @@ class LoyaltyRedemption extends Model
                         THEN reward_wallet_temp.points
                     ELSE 0
                 END AS CashBack
-            ', ['PENDING'])
-
+            ', ['pending', 'expired', 'PENDING'])
             ->selectRaw('
                 CASE
+                    WHEN reward_scratch_cards.status IN (?, ?)
+                        THEN 0
                     WHEN COALESCE(reward_wallet.points, 0) > 0
                         THEN 1
                     WHEN reward_wallet_temp.status = ?
@@ -124,7 +190,14 @@ class LoyaltyRedemption extends Model
                         THEN 0
                     ELSE 0
                 END AS cashbackstatus
-            ', ['PENDING'])
+            ', ['pending', 'expired', 'PENDING'])
+            ->selectRaw('
+                CASE
+                    WHEN reward_scratch_cards.id IS NULL THEN NULL
+                    WHEN reward_scratch_cards.status = ? AND reward_scratch_cards.expires_at <= NOW() THEN ?
+                    ELSE reward_scratch_cards.status
+                END AS scratch_status
+            ', ['pending', 'expired'])
             ->leftJoin('stores', 'stores.id', '=', 'redemption.stores_id')
             ->where(function ($query) use ($post) {
                 if ($post['stores_id'] > 0) {
@@ -134,6 +207,7 @@ class LoyaltyRedemption extends Model
             ->leftJoin('users', 'users.id', '=', 'redemption.user_id')
             ->leftJoin('reward_wallet_temp', 'reward_wallet_temp.redemption_id', '=', 'redemption.redemption_id')
             ->leftJoin('reward_wallet', 'reward_wallet.redemption_id', '=', 'redemption.redemption_id')
+            ->leftJoin('reward_scratch_cards', 'reward_scratch_cards.redemption_id', '=', 'redemption.redemption_id')
             ->where(function ($query) use ($User) {
                 if ($User->UserType == 1) {
                     $query->where('redemption.AgencyID', $User->id);
@@ -142,8 +216,7 @@ class LoyaltyRedemption extends Model
                 }
             })->where('redemption.AgencyID', $AgencyID)->groupBy('redemption.redemption_id')
             ->orderBy('redemption.redemption_date', 'DESC')->paginate($perPage);
-        // ->toRawSql();
-        // pr($responsedata);die;
+
         return $responsedata;
     }
     public static function getloyaltyRedemtionCustomer($User, $perPage, $post = array())

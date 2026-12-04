@@ -26,3 +26,5 @@ Schedule::command('support:monitor-sla')
     ->withoutOverlapping(10)      // skip if the previous run is still going
     ->onOneServer()
     ->appendOutputTo(storage_path('logs/support-sla.log'));
+
+Schedule::command('scratch-cards:expire')->hourly()->withoutOverlapping();

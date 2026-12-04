@@ -7,6 +7,7 @@ use App\Http\Controllers\API\LoyaltyController;
 use App\Http\Controllers\API\MembershipController;
 use App\Http\Controllers\API\NotificationMasterController;
 use App\Http\Controllers\API\ProductController;
+use App\Http\Controllers\API\ScratchCardController;
 use App\Http\Controllers\API\StoreController;
 use App\Http\Controllers\API\StoreOnboardingController;
 use App\Http\Controllers\API\StaffController;
@@ -158,6 +159,11 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
         Route::post('/create_order_status', [ProductController::class, 'createLogs'])->name('products.create_order_status');
         Route::post('/orders_status_log/{order_id}', [ProductController::class, 'ordersStatusLog'])->name('products.orders_status_log');
     });
+
+    Route::post('/reward/scratch-cards',             [ScratchCardController::class, 'index']);
+    Route::post('/reward/scratch-cards/count',          [ScratchCardController::class, 'count']);
+    Route::post('/reward/scratch-cards/{id}',           [ScratchCardController::class, 'show'])->whereNumber('id');
+    Route::post('/reward/scratch-cards/{id}/scratch',   [ScratchCardController::class, 'scratch'])->whereNumber('id');
 
     Route::prefix("tickets")->group(function () {
         Route::post('/services', fn() => Service::where('status', 1)->get());

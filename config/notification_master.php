@@ -55,5 +55,25 @@ return [
     'support_escalated'           => ['title' => 'Ticket escalated to admin',   'message' => '{ticket_no}: {subject}'],
     'support_sla_warning'         => ['title' => 'SLA deadline approaching',    'message' => '{ticket_no} is due soon'],
     'support_sla_breached'        => ['title' => 'SLA breached',                'message' => '{ticket_no} has passed its deadline'],
+     'scratch_card_available' => [
+        'title'      => 'You have a scratch card',
+        'message'    => 'Your cashback for ref {ref} is ready. Scratch it before {expires_on}.',
+        'action_url' => '/web/scratch-cards?card_id={card_id}',
+    ],
+    'scratch_card_expiring' => [
+        'title'      => 'Scratch card expiring soon',
+        'message'    => 'Your scratch card for ref {ref} expires on {expires_on}. Scratch it now.',
+        'action_url' => '/web/scratch-cards?card_id={card_id}',
+    ],
+    'scratch_card_credited' => [
+        'title'      => 'Cashback credited',
+        'message'    => '{amount} GoerCoin from your scratch card (ref {ref}) was added to your wallet.',
+        'action_url' => '/web/scratch-cards?card_id={card_id}',
+    ],
+    'scratch_card_expired' => [
+        'title'      => 'Scratch card expired',
+        'message'    => 'Your scratch card for ref {ref} expired before it was scratched.',
+        'action_url' => '/web/scratch-cards?card_id={card_id}',
+    ],
     ],
 ];

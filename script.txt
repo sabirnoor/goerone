@@ -927,3 +927,30 @@ CREATE TABLE `support_ticket_history` (
         REFERENCES `support_tickets` (`id`)
         ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `reward_scratch_cards` (
+  `id`                    BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `AgencyID`              BIGINT UNSIGNED NULL DEFAULT NULL,
+  `UserSysId`             BIGINT UNSIGNED NULL DEFAULT NULL,
+  `reward_wallet_temp_id` BIGINT UNSIGNED NOT NULL,
+  `customer_id`           BIGINT UNSIGNED NOT NULL,            -- = reward_wallet_temp.payee_id
+  `redemption_id`         BIGINT NULL DEFAULT NULL,
+  `ReferenceNo`           VARCHAR(100) COLLATE utf8mb4_unicode_ci NOT NULL,
+  `amount`                DECIMAL(12,2) NOT NULL,              -- fixed copy of reward_wallet_temp.points at approval
+  `status`                ENUM('pending','scratched','expired','cancelled') COLLATE utf8mb4_unicode_ci NOT NULL DEFAULT 'pending',
+  `available_at`          DATETIME NOT NULL,
+  `expires_at`            DATETIME NOT NULL,
+  `scratched_at`          DATETIME NULL DEFAULT NULL,
+  `credited_at`           DATETIME NULL DEFAULT NULL,
+  `reward_ledger_id`      BIGINT UNSIGNED NULL DEFAULT NULL,   -- reward_wallet.id created by addPoints()
+  `reminder_sent_at`      DATETIME NULL DEFAULT NULL,          -- set by the reminder job (Stage 3/8)
+  `created_at`            TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at`            TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_rsc_temp`   (`reward_wallet_temp_id`),        -- one card per approved cashback
+  UNIQUE KEY `uq_rsc_ledger` (`reward_ledger_id`),             -- one card per wallet credit (NULLs allowed)
+  KEY `idx_rsc_customer_status` (`customer_id`, `status`),
+  KEY `idx_rsc_status_expires`  (`status`, `expires_at`),
+  KEY `idx_rsc_redemption`      (`redemption_id`),
+  KEY `idx_rsc_agency`          (`AgencyID`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
