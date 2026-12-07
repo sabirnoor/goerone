@@ -465,19 +465,33 @@ class RewardService
             ->leftJoin('redemption', 'redemption.redemption_id', '=', 'reward_wallet_temp.redemption_id')
             // ->where('reward_wallet_temp.status', RewardWalletTemp::STATUS_SUCCESS)
             ->orderBy('reward_wallet_temp.id', 'desc')
-            ->where(
-                function ($query) use ($validated) {
-                    if (isset($validated['store_id']) && $validated['store_id'] > 0) {
-                        return $query->where('redemption.stores_id', $validated['store_id']);
-                    }
-                    if (!empty($validated['bookingID'])) {
-                        return $query->where('reward_wallet_temp.ReferenceNo', $validated['bookingID']);
-                    }
-                    if (!empty($validated['FromDate']) && !empty($validated['ToDate'])) {
-                        return $query->whereBetween('reward_wallet_temp.created_at', [date('Y-m-d', strtotime($validated['FromDate'])) . " 00:00:00", date('Y-m-d', strtotime($validated['ToDate'])) . " 23:59:59"]);
-                    }
-                }
-            );
+            // ->where(
+            //     function ($query) use ($validated) {
+            //         if (isset($validated['store_id']) && $validated['store_id'] > 0) {
+            //             return $query->where('redemption.stores_id', $validated['store_id']);
+            //         }
+            //         if (!empty($validated['bookingID'])) {
+            //             return $query->where('reward_wallet_temp.ReferenceNo', $validated['bookingID']);
+            //         }
+            //         if (!empty($validated['FromDate']) && !empty($validated['ToDate'])) {
+            //             return $query->whereBetween('reward_wallet_temp.created_at', [date('Y-m-d', strtotime($validated['FromDate'])) . " 00:00:00", date('Y-m-d', strtotime($validated['ToDate'])) . " 23:59:59"]);
+            //         }
+            //     }
+            // );
+            ->where(function ($q) use ($validated) {
+            if (!empty($validated['store_id']) && $validated['store_id'] > 0) {
+                $q->where('redemption.stores_id', $validated['store_id']);
+            }
+            if (!empty($validated['bookingID'])) {
+                $q->where('reward_wallet_temp.ReferenceNo', $validated['bookingID']);
+            }
+            if (!empty($validated['FromDate']) && !empty($validated['ToDate'])) {
+                $q->whereBetween('reward_wallet_temp.created_at', [
+                    date('Y-m-d', strtotime($validated['FromDate'])) . ' 00:00:00',
+                    date('Y-m-d', strtotime($validated['ToDate'])) . ' 23:59:59',
+                ]);
+            }
+        });
 
         // Filter by customer
         if ($customerId) {
