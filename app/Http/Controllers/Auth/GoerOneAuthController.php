@@ -378,8 +378,17 @@ class GoerOneAuthController extends Controller
                     }
                 })->first();
             }
-            $token = $checkuser->createToken('auth_token')->plainTextToken;
+            // $token = $checkuser->createToken('auth_token')->plainTextToken;
             if ($verified && $request->GoerOne) {
+
+            // flag them once, on their first successful OTP login.
+                if ((int) $checkuser->GoerOne !== 1) {
+                    User::where('id', $checkuser->id)->update(['GoerOne' => 1]);
+                    $checkuser->GoerOne = 1;
+                }
+
+                $token = $checkuser->createToken('auth_token')->plainTextToken;
+
                 return response()->json([
                     'status' => [
                         'success' => true,
