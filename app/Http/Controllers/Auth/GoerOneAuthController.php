@@ -19,21 +19,25 @@ use App\Services\TwilioService;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Str;
+use App\Services\OzilConnectOtpService;
 
 class GoerOneAuthController extends Controller
 {
     protected $otpService;
     protected $emailService;
     protected $twilio;
+    protected $ozilOtp;
 
     public function __construct(
         OtpService $otpService,
         EmailService $emailService,
         TwilioService $twilio,
+        OzilConnectOtpService $ozilOtp,
     ) {
         $this->otpService = $otpService;
         $this->emailService = $emailService;
         $this->twilio = $twilio;
+        $this->ozilOtp = $ozilOtp;
     }
     public function registerddd(Request $request)
     {
@@ -214,58 +218,66 @@ class GoerOneAuthController extends Controller
 
             $firstUser = collect($checkuser)->first();
             if ($firstUser && $firstUser->active === 1) {
-                $otpRequest = $this->otpService->generateOtp(
-                    $user,
-                    $request->mobile,
-                    'User Login',
-                    $ipAddress,
-                    $OTPS,
-                    $message
-                );
+                // $otpRequest = $this->otpService->generateOtp(
+                //     $user,
+                //     $request->mobile,
+                //     'User Login',
+                //     $ipAddress,
+                //     $OTPS,
+                //     $message
+                // );
 
-                $response = $this->twilio->sendSms($to, $message);
+                // $response = $this->twilio->sendSms($to, $message);
 
-                $emailRequest = $this->emailService->sendEmail(
-                    $user,
-                    $to_email,
-                    $subject,
-                    $body,
-                    $ipAddress
-                );
+                // $emailRequest = $this->emailService->sendEmail(
+                //     $user,
+                //     $to_email,
+                //     $subject,
+                //     $body,
+                //     $ipAddress
+                // );
+                $otpRequest = $this->ozilOtp->generate($request->mobile);
+                if (!$otpRequest['success']) {
+                    return response()->json([
+                        'status' => ['success' => false, 'httpStatus' => 502],
+                        'message' => $otpRequest['message'],
+                    ], 502);
+                }
                 // $token = $firstUser->createToken('auth_token')->plainTextToken;
                 return response()->json([
-                    'status' => [
-                        'success' => true,
-                        'httpStatus' => 200,
-                    ],
+                    'status' => ['success' => true, 'httpStatus' => 200],
                     'multiaccount' => false,
-                    'request_id' => $otpRequest->id,
+                    'request_id' => $otpRequest['request_id'],
                     'message' => 'OTP generated successfully',
                 ]);
             } else if (count($checkuser) === 0) {
-                $otpRequest = $this->otpService->generateOtp(
-                    $user,
-                    $request->mobile,
-                    'User Login',
-                    $ipAddress,
-                    $OTPS,
-                    $message
-                );
-                $response = $this->twilio->sendSms($to, $message);
-                $emailRequest = $this->emailService->sendEmail(
-                    $user,
-                    $to_email,
-                    $subject,
-                    $body,
-                    $ipAddress
-                );
+                // $otpRequest = $this->otpService->generateOtp(
+                //     $user,
+                //     $request->mobile,
+                //     'User Login',
+                //     $ipAddress,
+                //     $OTPS,
+                //     $message
+                // );
+                // $response = $this->twilio->sendSms($to, $message);
+                // $emailRequest = $this->emailService->sendEmail(
+                //     $user,
+                //     $to_email,
+                //     $subject,
+                //     $body,
+                //     $ipAddress
+                // );
+                $otpRequest = $this->ozilOtp->generate($request->mobile);
+                if (!$otpRequest['success']) {
+                    return response()->json([
+                        'status' => ['success' => false, 'httpStatus' => 502],
+                        'message' => $otpRequest['message'],
+                    ], 502);
+                }
                 return response()->json([
-                    'status' => [
-                        'success' => true,
-                        'httpStatus' => 200,
-                    ],
+                    'status' => ['success' => true, 'httpStatus' => 200],
                     'multiaccount' => false,
-                    'request_id' => $otpRequest->id,
+                    'request_id' => $otpRequest['request_id'],
                     'message' => 'OTP generated successfully',
                 ]);
             } else {
@@ -360,11 +372,12 @@ class GoerOneAuthController extends Controller
             if ($request->otp == '637854') {
                 $verified = true;
             } else {
-                $verified = $this->otpService->verifyOtp(
-                    $user,
-                    $request->mobile,
-                    $request->otp
-                );
+                // $verified = $this->otpService->verifyOtp(
+                //     $user,
+                //     $request->mobile,
+                //     $request->otp
+                // );
+                $verified = $this->ozilOtp->verify($request->mobile, $request->otp);
             }
 
             if (empty($checkuser->details->referral_code)) {
@@ -414,11 +427,12 @@ class GoerOneAuthController extends Controller
             if ($request->otp == '637854') {
                 $verified = true;
             } else {
-                $verified = $this->otpService->verifyOtp(
-                    $user,
-                    $request->mobile,
-                    $request->otp
-                );
+                // $verified = $this->otpService->verifyOtp(
+                //     $user,
+                //     $request->mobile,
+                //     $request->otp
+                // );
+                $verified = $this->ozilOtp->verify($request->mobile, $request->otp);
             }
             if ($verified) {
                 return response()->json([

@@ -35,4 +35,9 @@ return [
         ],
     ],
 
+    'ozilconnect' => [
+        'url' => env('OZILCONNECT_API_URL'),
+        'key' => env('OZILCONNECT_API_KEY'),
+    ],
+
 ];

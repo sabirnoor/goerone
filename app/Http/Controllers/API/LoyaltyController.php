@@ -217,6 +217,35 @@ class LoyaltyController extends Controller
             ]);
         }
 
+        // ---- Membership validity check (skip when this request is buying a membership) ----
+        $isMembershipPurchase = ((int) ($request->mep ?? 0) === 1) || ((int) ($request->membershipId ?? 0) > 0);
+
+        if (!$isMembershipPurchase) {
+            $activeCard = LoyaltyUserCard::where('AgencyID', $user->AgencyID)
+                ->where('user_id', $user->id)
+                ->where('status', 'active')
+                ->whereDate('deactivation_date', '>=', today())
+                ->exists();
+
+            if (!$activeCard) {
+                // Did they ever have a membership? Then it has expired; otherwise they never bought one.
+                $hadMembership = LoyaltyUserCard::where('AgencyID', $user->AgencyID)
+                    ->where('user_id', $user->id)
+                    ->exists();
+
+                return response()->json([
+                    'status' => [
+                        'success'    => false,
+                        'httpStatus' => 403,
+                    ],
+                    'code'    => $hadMembership ? 'MEMBERSHIP_EXPIRED' : 'NO_MEMBERSHIP',
+                    'message' => $hadMembership
+                        ? 'Your membership has expired. Please renew your membership to redeem.'
+                        : 'You do not have a membership. Please buy a membership first to redeem.',
+                ], 403);
+            }
+        }
+
         DB::beginTransaction();
         try {
 

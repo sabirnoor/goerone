@@ -17,21 +17,25 @@ use Illuminate\Support\Str;
 use App\Services\OtpService;
 use App\Services\EmailService;
 use App\Services\TwilioService;
+use App\Services\OzilConnectOtpService;
 
 class StoreAuthController extends Controller
 {
     protected $otpService;
     protected $emailService;
     protected $twilio;
+    protected $ozilOtp;
 
     public function __construct(
         OtpService $otpService,
         EmailService $emailService,
         TwilioService $twilio,
+        OzilConnectOtpService $ozilOtp,
     ) {
         $this->otpService = $otpService;
         $this->emailService = $emailService;
         $this->twilio = $twilio;
+        $this->ozilOtp = $ozilOtp;
     }
 
     /**
@@ -102,119 +106,6 @@ class StoreAuthController extends Controller
         // ], 201);
     }
 
-    // public function login(Request $request)
-    // {
-    //     $IsAdmin = ($request->admin ?? 0);
-    //     if ($IsAdmin == 1) {
-    //         $request->validate([
-    //             'email' => 'required|email',
-    //         ]);
-    //     } else {
-    //         $request->validate([
-    //             'email' => 'required|email',
-    //             'password' => 'required',
-    //         ]);
-    //     }
-
-
-    //     $token = trim($request->bearerToken());
-
-    //     if (!$token || !$user = User::where('api_token', hash('sha256', $token))->first()) {
-    //         return response()->json(['status' => false, 'message' => 'Unauthenticated', 'httpStatus' => 401, 'details' => 'Access denied: Invalid or unauthorized API key'], 401);
-    //         // return response()->json(['error' => 'Invalid API key'], 401);
-    //     }
-
-    //     $AgencyID = ($user->UserType == 1) ? $user->id : $user->AgencyID;
-    //     if (isset($request->logintype) && (int)$request->logintype === 1) {
-
-    //         $credentials = $request->validate([
-    //             'email' => 'required|email',
-    //             'password' => 'required',
-    //         ]);
-    //         $user = User::where('AgencyID', $AgencyID)->where('email', $request->email)->where(function ($query) {
-    //             $query->where('UserType', 2)
-    //                 ->orWhere('UserType', 0);
-    //         })->first();
-    //         if ($user && Auth::attempt($credentials, (bool) $request->remember)) {
-    //             $CardDetails = LoyaltyUserCard::getUserCardDetails($user);
-    //             $token = $request->user()->createToken('auth_token')->plainTextToken;
-    //             return response()->json([
-    //                 'status' => [
-    //                     'success' => true,
-    //                     'httpStatus' => 200,
-    //                 ],
-    //                 'access_token' => $token,
-    //                 'token_type' => 'Bearer',
-    //                 'user' => $request->user(),
-    //                 'CardDetails' => $CardDetails,
-    //                 'message' => 'Logged In Successfully',
-    //             ]);
-    //         } else {
-    //             return response()->json([
-    //                 'status' => [
-    //                     'success' => false,
-    //                     'httpStatus' => 401,
-    //                 ],
-    //                 'message' => 'Authorization unsuccessful.Either email id or password is invalid',
-    //             ]);
-    //         }
-    //     }
-    //     $store = Store::where('email', $request->email)->first();
-
-    //     if ((!$store || !Hash::check($request->password, $store->password)) && $IsAdmin == 0) {
-    //         // throw ValidationException::withMessages([
-    //         //     'email' => ['The provided credentials are incorrect.'],
-    //         // ]);
-    //         return response()->json([
-    //             'status' => [
-    //                 'success' => false,
-    //                 'httpStatus' => 401,
-    //             ],
-    //             'message' => 'Authorization unsuccessful.Either email id or password is invalid',
-    //         ]);
-    //     }
-
-    //     if ($store->AgencyID !== $user->id) {
-    //         return response()->json([
-    //             'status' => [
-    //                 'success' => false,
-    //                 'httpStatus' => 401,
-    //             ],
-    //             'message' => 'Authorization unsuccessful.Either email id or password is invalid',
-    //         ]);
-    //     }
-
-    //     // Inactive stores can't log in on their own (checked after the password, so it isn't revealed to a wrong password).
-    //     // Admin "Login as store" ($IsAdmin == 1) is allowed. To block admins too, drop the `$IsAdmin == 0 &&` part.
-    //     if ($IsAdmin == 0 && !$store->is_active) {
-    //         return response()->json([
-    //             'status' => [
-    //                 'success' => false,
-    //                 'httpStatus' => 403,
-    //             ],
-    //             'message' => 'This store is inactive. Please contact support.',
-    //         ]);
-    //     }
-
-    //     // Only the Relationship Manager assigned to this store
-    //     $store->store_relation_manager = $store->relation_manager
-    //         ? User::select('id', 'name', 'mobile', 'email', 'countrycode')->find($store->relation_manager)
-    //         : null;
-        
-    //     $token = $store->createToken('store-token')->plainTextToken;
-
-    //     return response()->json([
-    //         'status' => [
-    //             'success' => true,
-    //             'httpStatus' => 200,
-    //         ],
-    //         'access_token' => $token,
-    //         'token_type' => 'Bearer',
-    //         'store' => $store,
-    //         'message' => 'Logged In Successfully',
-    //     ]);
-    // }
-
     public function login(Request $request)
     {
         $IsAdmin = ($request->admin ?? 0);
@@ -283,41 +174,49 @@ class StoreAuthController extends Controller
             }
 
             // Generate OTP
-            $OTPS = random_int(100000, 999999);
-            $ipAddress = $request->ip();
-            $data = [
-                'OTPS' => $OTPS,
-                'logo' => GetLogo($user),
-            ];
+            // $OTPS = random_int(100000, 999999);
+            // $ipAddress = $request->ip();
+            // $data = [
+            //     'OTPS' => $OTPS,
+            //     'logo' => GetLogo($user),
+            // ];
             // Email OTP
-            $to_email = $store?->email; // null for a phone that is not registered yet
+            // $to_email = $store?->email; // null for a phone that is not registered yet
 
-            $message = "Dear User, your OTP for CRM access is " . $OTPS . ". DO NOT SHARE the OTP. If you did not request an OTP contact us on our support number. Team CRMOZC";
+            // $message = "Dear User, your OTP for CRM access is " . $OTPS . ". DO NOT SHARE the OTP. If you did not request an OTP contact us on our support number. Team CRMOZC";
 
             // Save OTP using existing OTP service
-            $otpRequest = $this->otpService->generateOtp(
-                $user,
-                $request->phone,
-                'Store Login',
-                $ipAddress,
-                $OTPS,
-                $message
-            );
+            // $otpRequest = $this->otpService->generateOtp(
+            //     $user,
+            //     $request->phone,
+            //     'Store Login',
+            //     $ipAddress,
+            //     $OTPS,
+            //     $message
+            // );
 
-            // Send OTP
-            $this->twilio->sendSms($request->phone, $message);
+            // // Send OTP
+            // $this->twilio->sendSms($request->phone, $message);
 
-            // Send Email (only when the store exists and has an email on file)
-            if (!empty($to_email)) {
-                $subject = 'OTP for Store Account Verification';
-                $body = view('emails.otp_send', $data)->render();
-                $this->emailService->sendEmail(
-                    $user,
-                    $to_email,
-                    $subject,
-                    $body,
-                    $ipAddress
-                );
+            // // Send Email (only when the store exists and has an email on file)
+            // if (!empty($to_email)) {
+            //     $subject = 'OTP for Store Account Verification';
+            //     $body = view('emails.otp_send', $data)->render();
+            //     $this->emailService->sendEmail(
+            //         $user,
+            //         $to_email,
+            //         $subject,
+            //         $body,
+            //         $ipAddress
+            //     );
+            // }
+
+            $otpRequest = $this->ozilOtp->generate($request->phone);
+            if (!$otpRequest['success']) {
+                return response()->json([
+                    'status' => ['success' => false, 'httpStatus' => 502],
+                    'message' => $otpRequest['message'],
+                ], 502);
             }
 
             return response()->json([
@@ -325,7 +224,8 @@ class StoreAuthController extends Controller
                     'success' => true,
                     'httpStatus' => 200,
                 ],
-                'request_id' => $otpRequest->id,
+                // 'request_id' => $otpRequest->id,
+                'request_id' => $otpRequest['request_id'],
                 'store_exists' => (bool) $store,
                 'message' => 'OTP generated successfully',
             ]);
@@ -481,12 +381,14 @@ class StoreAuthController extends Controller
             ? $user->id
             : $user->AgencyID;
 
-        $verified = $this->otpService->verifyOtp(
-            $user,
-            $request->phone,
-            $request->otp
-        );
+        // $verified = $this->otpService->verifyOtp(
+        //     $user,
+        //     $request->phone,
+        //     $request->otp
+        // );
 
+        $verified = $this->ozilOtp->verify($request->phone, $request->otp);
+        
         if (!$verified) {
             return response()->json([
                 'status' => false,
