@@ -5,7 +5,10 @@ use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schedule;
 
-Schedule::command('vouchers:expire-pending')->everyFiveMinutes();
+Schedule::command('vouchers:expire-pending')
+    ->everyFiveMinutes()
+    ->withoutOverlapping(10)
+    ->appendOutputTo(storage_path('logs/voucher-expire.log'));
 
 Artisan::command('inspire', function () {
     $this->comment(Inspiring::quote());
@@ -27,4 +30,8 @@ Schedule::command('support:monitor-sla')
     ->onOneServer()
     ->appendOutputTo(storage_path('logs/support-sla.log'));
 
-Schedule::command('scratch-cards:expire')->hourly()->withoutOverlapping();
+// Schedule::command('scratch-cards:expire')->hourly()->withoutOverlapping();
+Schedule::command('scratch-cards:expire')
+    ->hourly()
+    ->withoutOverlapping(50)
+    ->appendOutputTo(storage_path('logs/scratch-expire.log'));
