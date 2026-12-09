@@ -744,38 +744,6 @@ CREATE TABLE `support_categories` (
         ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE TABLE `support_categories` (
-    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `AgencyID` BIGINT UNSIGNED NOT NULL,
-    `UserSysId` BIGINT UNSIGNED NULL,
-    `parent_id` BIGINT UNSIGNED NULL,
-    `name` VARCHAR(255) NOT NULL,
-    `description` TEXT NULL,
-    `ticket_type` VARCHAR(12) NOT NULL DEFAULT 'both',
-    `applies_to` VARCHAR(12) NOT NULL DEFAULT 'both',
-    `department_id` BIGINT UNSIGNED NULL,
-    `default_priority` VARCHAR(10) NOT NULL DEFAULT 'medium',
-    `requires_admin_approval` TINYINT(1) NOT NULL DEFAULT 0,
-    `sort_order` INT UNSIGNED NOT NULL DEFAULT 0,
-    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
-    `created_at` TIMESTAMP NULL DEFAULT NULL,
-    `updated_at` TIMESTAMP NULL DEFAULT NULL,
-
-    PRIMARY KEY (`id`),
-    INDEX `support_categories_agencyid_index` (`AgencyID`),
-    INDEX `support_categories_agencyid_parent_id_index` (`AgencyID`, `parent_id`),
-
-    CONSTRAINT `support_categories_parent_fk`
-        FOREIGN KEY (`parent_id`)
-        REFERENCES `support_categories` (`id`)
-        ON DELETE CASCADE,
-
-    CONSTRAINT `support_categories_department_fk`
-        FOREIGN KEY (`department_id`)
-        REFERENCES `support_departments` (`id`)
-        ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 CREATE TABLE `support_sla_rules` (
     `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     `AgencyID` BIGINT UNSIGNED NOT NULL,
@@ -794,14 +762,6 @@ CREATE TABLE `support_sla_rules` (
     PRIMARY KEY (`id`),
     INDEX `support_sla_rules_agencyid_index` (`AgencyID`),
     UNIQUE KEY `support_sla_rules_agencyid_priority_unique` (`AgencyID`, `priority`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-CREATE TABLE `support_ticket_counters` (
-    `AgencyID` BIGINT UNSIGNED NOT NULL,
-    `year` SMALLINT UNSIGNED NOT NULL,
-    `last_number` BIGINT UNSIGNED NOT NULL DEFAULT 0,
-
-    PRIMARY KEY (`AgencyID`, `year`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE `support_ticket_counters` (
