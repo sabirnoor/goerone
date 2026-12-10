@@ -7,8 +7,8 @@ use App\Models\LoyaltyRedemption;
 use App\Models\Store;
 use App\Models\StoreSettlementItem;
 use App\Models\StoreSettlementPayment;
-use App\Models\VoucherPurchaseLedger;
 use App\Models\StoreSettlements;
+use App\Models\VoucherPurchaseLedger;
 use App\Models\WalletModel;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
@@ -23,8 +23,12 @@ use Illuminate\Support\Facades\Log;
  *   -  the store owes GoerOne   (cash redemptions: commission receivable)
  *
  * Formulas (goerone_discount = discountCust - store_discount):
- *   online/wallet (is_cash = 0): order_amount - store_discount - discount - pg_fee
+ *   online/wallet (is_cash = 0): order_amount - store_discount - voucher_discount - discount - pg_fee
  *   cash          (is_cash = 1): -(discount - goerone_discount)   [pg_fee ignored]
+ *
+ * voucher_discount = SUM(vouchers.voucher_price) of the customer_vouchers whose used_ref is the redemption's referneceNo.
+ * The store is already paid for a voucher when it is purchased, so it is deducted from online / wallet redemptions.
+ * On cash redemptions the store just collected less cash: the value is recorded but does not change the amount.
  *
  * Settlement net = SUM(item amounts)
  *   net > 0  -> direction store_receives (recorded payout, no wallet debit)
@@ -34,6 +38,7 @@ use Illuminate\Support\Facades\Log;
 class StoreSettlementService
 {
     private const TZ = 'Asia/Kolkata';
+
     public const CALC_VERSION = 2;
 
     /** reward_wallet_temp statuses that keep a redemption OUT of settlement until it is approved (SUCCESS) */
@@ -50,16 +55,16 @@ class StoreSettlementService
             'id', 'bank_name', 'bank_account_number', 'bank_account_holder_name', 'bank_ifsc', 'bank_account_type',
         ])->find($storeId);
 
-        if (!$store || empty($store->bank_account_number)) {
+        if (! $store || empty($store->bank_account_number)) {
             return null;
         }
 
         return [
-            'bank_name'      => $store->bank_name,
+            'bank_name' => $store->bank_name,
             'account_number' => $store->bank_account_number,
-            'holder_name'    => $store->bank_account_holder_name,
-            'ifsc_code'      => $store->bank_ifsc,
-            'account_type'   => $store->bank_account_type,
+            'holder_name' => $store->bank_account_holder_name,
+            'ifsc_code' => $store->bank_ifsc,
+            'account_type' => $store->bank_account_type,
         ];
     }
 
@@ -100,34 +105,76 @@ class StoreSettlementService
     /**
      * Calculate one redemption. Pure function, no DB access.
      */
-    public static function calculateRedemption($r): array
+    public static function calculateRedemption($r, string $voucherDiscount = '0.00'): array
     {
-        $order      = self::dec($r->order_amount);
-        $storeDisc  = self::dec($r->store_discount);
-        $custDisc   = self::dec($r->discountCust);
+        $order = self::dec($r->order_amount);
+        $storeDisc = self::dec($r->store_discount);
+        $custDisc = self::dec($r->discountCust);
         $commission = self::dec($r->discount);
-        $isCash     = (int) $r->is_cash === 1;
-        $pgFee      = $isCash ? '0.00' : self::dec($r->pg_fee);
+        $isCash = (int) $r->is_cash === 1;
+        $pgFee = $isCash ? '0.00' : self::dec($r->pg_fee);
 
         $goeroneDisc = bcsub($custDisc, $storeDisc, 2);
+
+        // a voucher can never discount more than what is left of the bill
+        $billLeft = bcsub($order, $storeDisc, 2);
+        if (bccomp($billLeft, '0', 2) < 0) {
+            $billLeft = '0.00';
+        }
+        $voucherDisc = bccomp($voucherDiscount, $billLeft, 2) > 0 ? $billLeft : $voucherDiscount;
 
         if ($isCash) {
             // GoerOne receivable = commission - goerone_discount  => store's signed view is the negative
             $amount = bcsub($goeroneDisc, $commission, 2);
         } else {
-            $amount = bcsub(bcsub(bcsub($order, $storeDisc, 2), $commission, 2), $pgFee, 2);
+            $amount = bcsub(bcsub(bcsub(bcsub($order, $storeDisc, 2), $voucherDisc, 2), $commission, 2), $pgFee, 2);
         }
 
         return [
-            'amount'           => $amount,
-            'side'             => bccomp($amount, '0', 2) >= 0 ? 'payable' : 'receivable',
-            'is_cash'          => $isCash ? 1 : 0,
-            'order_amount'     => $order,
-            'store_discount'   => $storeDisc,
+            'amount' => $amount,
+            'side' => bccomp($amount, '0', 2) >= 0 ? 'payable' : 'receivable',
+            'is_cash' => $isCash ? 1 : 0,
+            'order_amount' => $order,
+            'store_discount' => $storeDisc,
             'goerone_discount' => $goeroneDisc,
-            'commission'       => $commission,
-            'pg_fee'           => $pgFee,
+            'voucher_discount' => $voucherDisc,
+            'commission' => $commission,
+            'pg_fee' => $pgFee,
         ];
+    }
+
+    /** Matching key for referneceNo / used_ref (MySQL compares them case-insensitively, PHP array keys do not) */
+    private static function refKey($ref): string
+    {
+        return strtoupper(trim((string) $ref));
+    }
+
+    /**
+     * Voucher discount used on each redemption, keyed by refKey(referneceNo).
+     * One query per 1000 references (no per-row lookups); several vouchers on one reference are added up.
+     */
+    private function voucherDiscounts(Collection $redemptions): array
+    {
+        $map = [];
+
+        foreach ($redemptions->groupBy('AgencyID') as $agencyId => $rows) {
+            $refs = $rows->pluck('referneceNo')->filter()->unique()->values()->all();
+
+            foreach (array_chunk($refs, 1000) as $chunk) {
+                $used = DB::table('customer_vouchers as cv')
+                    ->join('vouchers as v', 'v.id', '=', 'cv.voucher_id')
+                    ->where('cv.AgencyID', $agencyId)
+                    ->whereIn('cv.used_ref', $chunk)
+                    ->get(['cv.used_ref', 'v.voucher_price']);
+
+                foreach ($used as $u) {
+                    $key = self::refKey($u->used_ref);
+                    $map[$key] = bcadd($map[$key] ?? '0.00', self::dec($u->voucher_price), 2);
+                }
+            }
+        }
+
+        return $map;
     }
 
     /* ------------------------------------------------------------------
@@ -141,16 +188,16 @@ class StoreSettlementService
     public function generateAll(?int $storeId = null, bool $preview = false, ?int $agencyId = null, array $opts = []): array
     {
         $summary = [
-            'preview'     => $preview,
-            'generated'   => 0,
+            'preview' => $preview,
+            'generated' => 0,
             'settlements' => [],
-            'skipped'     => [],
-            'failed'      => [],
+            'skipped' => [],
+            'failed' => [],
         ];
 
         $stores = Store::query()
-            ->when($storeId, fn($q) => $q->where('id', $storeId))
-            ->when($agencyId, fn($q) => $q->where('AgencyID', $agencyId))
+            ->when($storeId, fn ($q) => $q->where('id', $storeId))
+            ->when($agencyId, fn ($q) => $q->where('AgencyID', $agencyId))
             ->get();
 
         foreach ($stores as $store) {
@@ -159,14 +206,16 @@ class StoreSettlementService
             } catch (\Throwable $e) {
                 Log::error('Settlement generation failed', ['store_id' => $store->id, 'error' => $e->getMessage()]);
                 $summary['failed'][] = ['store_id' => $store->id, 'message' => 'Generation failed, see logs.'];
+
                 continue;
             }
 
             if ($result === null) {
                 continue; // nothing eligible
             }
-            if (!empty($result['skipped'])) {
+            if (! empty($result['skipped'])) {
                 $summary['skipped'][] = $result;
+
                 continue;
             }
             $summary['generated']++;
@@ -186,37 +235,37 @@ class StoreSettlementService
      */
     public function generateForStore(Store $store, bool $preview = false, array $opts = []): ?array
     {
-        $from      = $opts['from'] ?? null;
-        $to        = $opts['to'] ?? null;
-        $ignoreDue = !empty($opts['ignore_due']);
-        $targeted  = $from || $to || $ignoreDue;
+        $from = $opts['from'] ?? null;
+        $to = $opts['to'] ?? null;
+        $ignoreDue = ! empty($opts['ignore_due']);
+        $targeted = $from || $to || $ignoreDue;
 
-        if (!$ignoreDue && ($store->settlement_day === null || $store->settlement_day === '')) {
+        if (! $ignoreDue && ($store->settlement_day === null || $store->settlement_day === '')) {
             return ['skipped' => true, 'store_id' => $store->id, 'reason' => 'settlement_day not configured'];
         }
 
         $dueDays = max(0, (int) $store->settlement_day);
-        $cutoff  = Carbon::now(self::TZ)->startOfDay()->subDays($dueDays)->toDateString();
+        $cutoff = Carbon::now(self::TZ)->startOfDay()->subDays($dueDays)->toDateString();
         // upper date bound: due-days cutoff, tightened by "to"; with ignore_due only "to" (if any) applies
-        $upper   = $ignoreDue ? $to : ($to ? min($to, $cutoff) : $cutoff);
+        $upper = $ignoreDue ? $to : ($to ? min($to, $cutoff) : $cutoff);
 
-        $eligibleRedemptions = fn() => LoyaltyRedemption::where('stores_id', $store->id)
+        $eligibleRedemptions = fn () => LoyaltyRedemption::where('stores_id', $store->id)
             ->where('AgencyID', $store->AgencyID)
             ->whereNull('settlement_id')
             // only completed redemptions are settled (not pending / cancelled / refunded)
             ->where('status', 'completed')
             // approval gate: skip redemptions whose reward_wallet_temp row is PENDING / FAILED
-            ->where(fn($q) => self::applyApprovalGate($q))
-            ->when($upper, fn($q) => $q->whereDate('redemption_date', '<=', $upper))
-            ->when($from, fn($q) => $q->whereDate('redemption_date', '>=', $from))
+            ->where(fn ($q) => self::applyApprovalGate($q))
+            ->when($upper, fn ($q) => $q->whereDate('redemption_date', '<=', $upper))
+            ->when($from, fn ($q) => $q->whereDate('redemption_date', '>=', $from))
             ->orderBy('redemption_id');
 
-        $eligibleVouchers = fn() => VoucherPurchaseLedger::where('store_id', $store->id)
+        $eligibleVouchers = fn () => VoucherPurchaseLedger::where('store_id', $store->id)
             ->where('AgencyID', $store->AgencyID)
             ->where('status', 'posted')
             ->whereNull('settlement_id')
-            ->when($upper, fn($q) => $q->whereDate('paid_at', '<=', $upper))
-            ->when($from, fn($q) => $q->whereDate('paid_at', '>=', $from))
+            ->when($upper, fn ($q) => $q->whereDate('paid_at', '<=', $upper))
+            ->when($from, fn ($q) => $q->whereDate('paid_at', '>=', $from))
             ->orderBy('id');
 
         // unsettled transactions inside the requested range that are NOT due yet (shown in preview)
@@ -229,17 +278,18 @@ class StoreSettlementService
                 ->whereNull('settlement_id')
                 ->where('status', 'completed')
                 ->whereDate('redemption_date', '>', $cutoff)
-                ->when($from, fn($q) => $q->whereDate('redemption_date', '>=', $from))
-                ->when($to, fn($q) => $q->whereDate('redemption_date', '<=', $to))
+                ->when($from, fn ($q) => $q->whereDate('redemption_date', '>=', $from))
+                ->when($to, fn ($q) => $q->whereDate('redemption_date', '<=', $to))
                 ->count();
             $v = VoucherPurchaseLedger::where('store_id', $store->id)
                 ->where('AgencyID', $store->AgencyID)
                 ->where('status', 'posted')
                 ->whereNull('settlement_id')
                 ->whereDate('paid_at', '>', $cutoff)
-                ->when($from, fn($q) => $q->whereDate('paid_at', '>=', $from))
-                ->when($to, fn($q) => $q->whereDate('paid_at', '<=', $to))
+                ->when($from, fn ($q) => $q->whereDate('paid_at', '>=', $from))
+                ->when($to, fn ($q) => $q->whereDate('paid_at', '<=', $to))
                 ->count();
+
             return $r + $v;
         };
 
@@ -248,21 +298,22 @@ class StoreSettlementService
             $q = LoyaltyRedemption::where('stores_id', $store->id)
                 ->where('AgencyID', $store->AgencyID)
                 ->whereNull('settlement_id')
-                ->when($upper, fn($q) => $q->whereDate('redemption_date', '<=', $upper))
-                ->when($from, fn($q) => $q->whereDate('redemption_date', '>=', $from));
+                ->when($upper, fn ($q) => $q->whereDate('redemption_date', '<=', $upper))
+                ->when($from, fn ($q) => $q->whereDate('redemption_date', '>=', $from));
 
             return self::applyApprovalGate($q->where('status', 'completed'), true)->count();
         };
 
         if ($preview) {
-            $reds     = $eligibleRedemptions()->get();
+            $reds = $eligibleRedemptions()->get();
             $vouchers = $eligibleVouchers()->get();
             if ($reds->isEmpty() && $vouchers->isEmpty()) {
                 return $targeted
-                    ? ['skipped' => true, 'store_id' => $store->id, 'reason' => 'No eligible transactions in this range (' . $notYetDue() . ' not yet due, ' . $onHold() . ' awaiting approval / rejected)']
+                    ? ['skipped' => true, 'store_id' => $store->id, 'reason' => 'No eligible transactions in this range ('.$notYetDue().' not yet due, '.$onHold().' awaiting approval / rejected)']
                     : null;
             }
             $calc = $this->summarise($reds, $vouchers, $dueDays);
+
             return ['store_id' => $store->id, 'store_name' => $store->store_name, 'preview' => true, 'not_yet_due_count' => $notYetDue(), 'on_hold_count' => $onHold()]
                 + $calc['totals'] + ['items' => $calc['items']];
         }
@@ -270,7 +321,7 @@ class StoreSettlementService
         return DB::transaction(function () use ($store, $eligibleRedemptions, $eligibleVouchers, $dueDays, $targeted) {
             // Serialise generation per store, then lock the candidate rows
             Store::whereKey($store->id)->lockForUpdate()->first();
-            $reds     = $eligibleRedemptions()->lockForUpdate()->get();
+            $reds = $eligibleRedemptions()->lockForUpdate()->get();
             $vouchers = $eligibleVouchers()->lockForUpdate()->get();
 
             if ($reds->isEmpty() && $vouchers->isEmpty()) {
@@ -279,64 +330,66 @@ class StoreSettlementService
                     : null;
             }
 
-            $calc   = $this->summarise($reds, $vouchers, $dueDays);
+            $calc = $this->summarise($reds, $vouchers, $dueDays);
             $totals = $calc['totals'];
-            $net    = $totals['net_amount'];
+            $net = $totals['net_amount'];
             $isZero = bccomp($net, '0', 2) === 0;
 
-            $dates = collect($calc['items'])->pluck('txn_date')->map(fn($d) => Carbon::parse($d)->toDateString());
+            $dates = collect($calc['items'])->pluck('txn_date')->map(fn ($d) => Carbon::parse($d)->toDateString());
 
             $settlement = StoreSettlements::create([
-                'store_id'               => $store->id,
-                'AgencyID'               => $store->AgencyID,
-                'customer_id'            => $store->UserSysId,
-                'settlement_no'          => 'STL' . date('YmdHis') . str_pad((string) $store->id, 5, '0', STR_PAD_LEFT),
-                'from_date'              => $dates->min(),
-                'to_date'                => $dates->max(),
-                'total_sales'            => $totals['total_sales'],
-                'total_discount'         => $totals['total_commission'],
-                'payable_amount'         => ltrim($net, '-'),
-                'redem_count'            => $totals['redemption_count'],
-                'voucher_count'          => $totals['voucher_count'],
-                'voucher_payable'        => $totals['voucher_payable'],
-                'voucher_commission'     => $totals['voucher_commission'],
-                'status'                 => $isZero ? 'paid' : 'pending',
-                'settled_at'             => $isZero ? now() : null,
-                'calc_version'           => self::CALC_VERSION,
-                'direction'              => bccomp($net, '0', 2) >= 0 ? 'store_receives' : 'store_pays',
-                'payable_to_store'       => $totals['payable_to_store'],
-                'receivable_from_store'  => $totals['receivable_from_store'],
-                'net_amount'             => $net,
-                'paid_amount'            => '0.00',
-                'total_pg_fee'           => $totals['total_pg_fee'],
-                'total_store_discount'   => $totals['total_store_discount'],
+                'store_id' => $store->id,
+                'AgencyID' => $store->AgencyID,
+                'customer_id' => $store->UserSysId,
+                'settlement_no' => 'STL'.date('YmdHis').str_pad((string) $store->id, 5, '0', STR_PAD_LEFT),
+                'from_date' => $dates->min(),
+                'to_date' => $dates->max(),
+                'total_sales' => $totals['total_sales'],
+                'total_discount' => $totals['total_commission'],
+                'payable_amount' => ltrim($net, '-'),
+                'redem_count' => $totals['redemption_count'],
+                'voucher_count' => $totals['voucher_count'],
+                'voucher_payable' => $totals['voucher_payable'],
+                'voucher_commission' => $totals['voucher_commission'],
+                'status' => $isZero ? 'paid' : 'pending',
+                'settled_at' => $isZero ? now() : null,
+                'calc_version' => self::CALC_VERSION,
+                'direction' => bccomp($net, '0', 2) >= 0 ? 'store_receives' : 'store_pays',
+                'payable_to_store' => $totals['payable_to_store'],
+                'receivable_from_store' => $totals['receivable_from_store'],
+                'net_amount' => $net,
+                'paid_amount' => '0.00',
+                'total_pg_fee' => $totals['total_pg_fee'],
+                'total_store_discount' => $totals['total_store_discount'],
                 'total_goerone_discount' => $totals['total_goerone_discount'],
-                'run_date'               => Carbon::now(self::TZ)->toDateString(),
+                'total_voucher_discount' => $totals['total_voucher_discount'],
+                'run_date' => Carbon::now(self::TZ)->toDateString(),
             ]);
 
             $now = now();
             $itemRows = [];
             foreach ($calc['items'] as $it) {
                 $itemRows[] = [
-                    'settlement_id'    => $settlement->id,
-                    'redemption_id'    => $it['redemption_id'],
-                    'item_type'        => $it['item_type'],
-                    'source_id'        => $it['source_id'],
-                    'entry_kind'       => 'original',
-                    'amount'           => $it['amount'],
-                    'side'             => $it['side'],
-                    'is_cash'          => $it['is_cash'],
-                    'order_amount'     => $it['order_amount'],
-                    'store_discount'   => $it['store_discount'],
+                    'settlement_id' => $settlement->id,
+                    'redemption_id' => $it['redemption_id'],
+                    'item_type' => $it['item_type'],
+                    'source_id' => $it['source_id'],
+                    'entry_kind' => 'original',
+                    'amount' => $it['amount'],
+                    'side' => $it['side'],
+                    'is_cash' => $it['is_cash'],
+                    'order_amount' => $it['order_amount'],
+                    'store_discount' => $it['store_discount'],
                     'goerone_discount' => $it['goerone_discount'],
-                    'commission'       => $it['commission'],
-                    'pg_fee'           => $it['pg_fee'],
-                    'ref_no'           => $it['ref_no'],
-                    'txn_date'         => $it['txn_date'],
-                    'description'      => $it['description'],
-                    'eligible_on'      => $it['eligible_on'],
-                    'created_at'       => $now,
-                    'updated_at'       => $now,
+                    'voucher_discount' => $it['voucher_discount'],
+                    'commission' => $it['commission'],
+                    'pg_fee' => $it['pg_fee'],
+                    'ref_no' => $it['ref_no'],
+                    'txn_date' => $it['txn_date'],
+                    'description' => $it['description'],
+                    'eligible_on' => $it['eligible_on'],
+                    'created_at' => $now,
+                    'updated_at' => $now,
                 ];
             }
             foreach (array_chunk($itemRows, 500) as $chunk) {
@@ -380,7 +433,7 @@ class StoreSettlementService
             'payable_to_store' => '0.00', 'receivable_from_store' => '0.00', 'net_amount' => '0.00',
             'total_sales' => '0.00', 'total_commission' => '0.00', 'total_pg_fee' => '0.00',
             'total_store_discount' => '0.00', 'total_goerone_discount' => '0.00',
-            'voucher_payable' => '0.00', 'voucher_commission' => '0.00',
+            'voucher_payable' => '0.00', 'voucher_commission' => '0.00', 'total_voucher_discount' => '0.00',
             'redemption_count' => 0, 'voucher_count' => 0, 'count' => 0,
         ];
 
@@ -392,25 +445,30 @@ class StoreSettlementService
             } else {
                 $t['receivable_from_store'] = bcadd($t['receivable_from_store'], ltrim($c['amount'], '-'), 2);
             }
-            $t['net_amount']             = bcadd($t['net_amount'], $c['amount'], 2);
-            $t['total_sales']            = bcadd($t['total_sales'], $c['order_amount'], 2);
-            $t['total_commission']       = bcadd($t['total_commission'], $c['commission'], 2);
-            $t['total_pg_fee']           = bcadd($t['total_pg_fee'], $c['pg_fee'], 2);
-            $t['total_store_discount']   = bcadd($t['total_store_discount'], $c['store_discount'], 2);
+            $t['net_amount'] = bcadd($t['net_amount'], $c['amount'], 2);
+            $t['total_sales'] = bcadd($t['total_sales'], $c['order_amount'], 2);
+            $t['total_commission'] = bcadd($t['total_commission'], $c['commission'], 2);
+            $t['total_pg_fee'] = bcadd($t['total_pg_fee'], $c['pg_fee'], 2);
+            $t['total_store_discount'] = bcadd($t['total_store_discount'], $c['store_discount'], 2);
             $t['total_goerone_discount'] = bcadd($t['total_goerone_discount'], $c['goerone_discount'], 2);
+            $t['total_voucher_discount'] = bcadd($t['total_voucher_discount'], $c['voucher_discount'], 2);
             $t['count']++;
         };
 
+        $voucherDiscounts = $this->voucherDiscounts($redemptions);
+
         foreach ($redemptions as $r) {
-            $c = self::calculateRedemption($r);
+            $key = self::refKey($r->referneceNo);
+            $c = self::calculateRedemption($r, $voucherDiscounts[$key] ?? '0.00');
+            unset($voucherDiscounts[$key]); // never apply the same voucher to a second redemption with this reference
             $c += [
-                'item_type'     => 'redemption',
-                'source_id'     => $r->redemption_id,
+                'item_type' => 'redemption',
+                'source_id' => $r->redemption_id,
                 'redemption_id' => $r->redemption_id,
-                'ref_no'        => $r->referneceNo ?? null,
-                'txn_date'      => Carbon::parse($r->redemption_date)->toDateTimeString(),
-                'description'   => null,
-                'eligible_on'   => Carbon::parse($r->redemption_date)->startOfDay()->addDays($dueDays)->toDateString(),
+                'ref_no' => $r->referneceNo ?? null,
+                'txn_date' => Carbon::parse($r->redemption_date)->toDateTimeString(),
+                'description' => null,
+                'eligible_on' => Carbon::parse($r->redemption_date)->startOfDay()->addDays($dueDays)->toDateString(),
             ];
             $push($c);
             $t['redemption_count']++;
@@ -419,24 +477,25 @@ class StoreSettlementService
         foreach ($vouchers as $v) {
             $amount = self::dec($v->store_payable);
             $push([
-                'item_type'        => 'voucher_purchase',
-                'source_id'        => $v->id,
-                'redemption_id'    => null,
-                'amount'           => $amount,
-                'side'             => bccomp($amount, '0', 2) >= 0 ? 'payable' : 'receivable',
-                'is_cash'          => null,
-                'order_amount'     => self::dec($v->face_value),
-                'store_discount'   => self::dec($v->store_discount),
+                'item_type' => 'voucher_purchase',
+                'source_id' => $v->id,
+                'redemption_id' => null,
+                'amount' => $amount,
+                'side' => bccomp($amount, '0', 2) >= 0 ? 'payable' : 'receivable',
+                'is_cash' => null,
+                'order_amount' => self::dec($v->face_value),
+                'store_discount' => self::dec($v->store_discount),
                 'goerone_discount' => self::dec($v->admin_discount),
-                'commission'       => self::dec($v->commission_amount),
-                'pg_fee'           => self::dec($v->pg_fee),
-                'ref_no'           => $v->order_no,
-                'txn_date'         => Carbon::parse($v->paid_at)->toDateTimeString(),
-                'description'      => trim(($v->voucher_name ?? 'Voucher') . ' x ' . $v->quantity),
-                'eligible_on'      => Carbon::parse($v->paid_at)->startOfDay()->addDays($dueDays)->toDateString(),
+                'voucher_discount' => '0.00', // this row is the purchase itself, not a use
+                'commission' => self::dec($v->commission_amount),
+                'pg_fee' => self::dec($v->pg_fee),
+                'ref_no' => $v->order_no,
+                'txn_date' => Carbon::parse($v->paid_at)->toDateTimeString(),
+                'description' => trim(($v->voucher_name ?? 'Voucher').' x '.$v->quantity),
+                'eligible_on' => Carbon::parse($v->paid_at)->startOfDay()->addDays($dueDays)->toDateString(),
             ]);
             $t['voucher_count']++;
-            $t['voucher_payable']    = bcadd($t['voucher_payable'], $amount, 2);
+            $t['voucher_payable'] = bcadd($t['voucher_payable'], $amount, 2);
             $t['voucher_commission'] = bcadd($t['voucher_commission'], self::dec($v->commission_amount), 2);
         }
 
@@ -452,7 +511,7 @@ class StoreSettlementService
      * ------------------------------------------------------------------ */
     public function dueTransactions(?int $agencyId, ?int $storeId, array $f = [], int $perPage = 25): array
     {
-        $today     = Carbon::now(self::TZ)->toDateString();
+        $today = Carbon::now(self::TZ)->toDateString();
         $statusSql = self::TEMP_STATUS_SQL;
 
         $base = function () use ($agencyId, $storeId, $f, $today) {
@@ -461,17 +520,17 @@ class StoreSettlementService
                 ->whereNull('redemption.settlement_id')
                 // same rule as generation: only completed redemptions can ever settle
                 ->where('redemption.status', 'completed')
-                ->when($agencyId, fn($q) => $q->where('redemption.AgencyID', $agencyId))
-                ->when($storeId, fn($q) => $q->where('redemption.stores_id', $storeId))
+                ->when($agencyId, fn ($q) => $q->where('redemption.AgencyID', $agencyId))
+                ->when($storeId, fn ($q) => $q->where('redemption.stores_id', $storeId))
                 // same due rule as generation: stores without a settlement_day are never due
                 ->whereNotNull('stores.settlement_day')
                 ->where('stores.settlement_day', '<>', '')
                 ->whereRaw('DATE(redemption.redemption_date) <= DATE_SUB(?, INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY)', [$today])
-                ->when(!empty($f['from']), fn($q) => $q->whereDate('redemption.redemption_date', '>=', $f['from']))
-                ->when(!empty($f['to']), fn($q) => $q->whereDate('redemption.redemption_date', '<=', $f['to']))
-                ->when(!empty($f['keyword']), function ($q) use ($f) {
-                    $kw = '%' . addcslashes(trim($f['keyword']), '\\%_') . '%';
-                    $q->where(fn($w) => $w->where('redemption.referneceNo', 'like', $kw)->orWhere('stores.store_name', 'like', $kw));
+                ->when(! empty($f['from']), fn ($q) => $q->whereDate('redemption.redemption_date', '>=', $f['from']))
+                ->when(! empty($f['to']), fn ($q) => $q->whereDate('redemption.redemption_date', '<=', $f['to']))
+                ->when(! empty($f['keyword']), function ($q) use ($f) {
+                    $kw = '%'.addcslashes(trim($f['keyword']), '\\%_').'%';
+                    $q->where(fn ($w) => $w->where('redemption.referneceNo', 'like', $kw)->orWhere('stores.store_name', 'like', $kw));
                 });
         };
 
@@ -489,7 +548,7 @@ class StoreSettlementService
             ])
             ->selectRaw('DATE_ADD(DATE(redemption.redemption_date), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY) AS eligible_on')
             ->selectRaw("({$statusSql}) AS temp_status")
-            ->when(!empty($f['status']), fn($q) => $q->whereRaw("({$statusSql}) = ?", [$f['status']]))
+            ->when(! empty($f['status']), fn ($q) => $q->whereRaw("({$statusSql}) = ?", [$f['status']]))
             ->orderByDesc('redemption.redemption_date')
             ->orderByDesc('redemption.redemption_id')
             ->paginate($perPage);
@@ -505,7 +564,7 @@ class StoreSettlementService
         $summary = [];
         foreach (['PENDING', 'FAILED', 'SUCCESS', 'NONE'] as $k) {
             $summary[strtolower($k)] = [
-                'count'  => (int) ($rows[$k]->cnt ?? 0),
+                'count' => (int) ($rows[$k]->cnt ?? 0),
                 'amount' => self::dec($rows[$k]->amt ?? 0),
             ];
         }
@@ -530,13 +589,13 @@ class StoreSettlementService
     public function bulkPaid(array $settlementIds, object $user, string $paymentMode, string $referenceNo, ?string $remarks)
     {
         $results = [];
-        $failed  = 0;
+        $failed = 0;
 
         foreach (array_unique($settlementIds) as $id) {
             // each settlement is its own transaction: one failure never leaves another half-done
             $res = $this->pay((int) $id, $user, null, $paymentMode, $referenceNo, $remarks);
-            $ok  = !empty($res['status']['success']);
-            if (!$ok) {
+            $ok = ! empty($res['status']['success']);
+            if (! $ok) {
                 $failed++;
             }
             $results[$id] = ['success' => $ok, 'message' => $res['message'] ?? ''];
@@ -544,7 +603,7 @@ class StoreSettlementService
 
         return [
             'status' => [
-                'success'    => $failed === 0,
+                'success' => $failed === 0,
                 'httpStatus' => $failed === 0 ? 200 : 422,
             ],
             'message' => $failed === 0
@@ -565,17 +624,17 @@ class StoreSettlementService
             $settlement = DB::transaction(function () use ($settlementId, $user, $agencyId, $amount, $paymentMode, $referenceNo, $remarks) {
                 $s = StoreSettlements::whereKey($settlementId)->lockForUpdate()->first();
 
-                if (!$s || (int) $s->AgencyID !== (int) $agencyId) {
+                if (! $s || (int) $s->AgencyID !== (int) $agencyId) {
                     throw new SettlementException('Settlement not found.', 404);
                 }
-                if (!in_array($s->status, ['pending', 'partial'], true)) {
+                if (! in_array($s->status, ['pending', 'partial'], true)) {
                     throw new SettlementException('Settlement already processed.', 409);
                 }
 
                 $payable = self::dec($s->payable_amount);
-                $paid    = self::dec($s->paid_amount);
+                $paid = self::dec($s->paid_amount);
                 $balance = bcsub($payable, $paid, 2);
-                $amt     = $amount === null ? $balance : self::dec($amount);
+                $amt = $amount === null ? $balance : self::dec($amount);
 
                 if (bccomp($amt, '0', 2) <= 0) {
                     throw new SettlementException('Payment amount must be greater than zero.', 422);
@@ -591,18 +650,18 @@ class StoreSettlementService
                 $storePays = ((int) $s->calc_version === 1) || $s->direction === 'store_pays';
 
                 if ($storePays) {
-                    $wb         = WalletModel::WalletBalance($user, $s->customer_id);
-                    $walletBal  = self::dec($wb['balances']['wallet_balance'] ?? 0);
+                    $wb = WalletModel::WalletBalance($user, $s->customer_id);
+                    $walletBal = self::dec($wb['balances']['wallet_balance'] ?? 0);
                     if (bccomp($walletBal, $amt, 2) < 0) {
                         throw new SettlementException('Insufficient balance : Please contact the Business Team to topup the account.', 1015);
                     }
 
                     $book = WalletModel::bookingUsingWalletBalance($user, [
                         'customer_id' => $s->customer_id,
-                        'amount'      => $amt,
-                        'RefrenceNo'  => $referenceNo,
-                        'PlanType'    => 10,
-                        'Remark'      => $remarks ?: 'Settlement Done',
+                        'amount' => $amt,
+                        'RefrenceNo' => $referenceNo,
+                        'PlanType' => 10,
+                        'Remark' => $remarks ?: 'Settlement Done',
                         'PaymentMode' => 'Paid For Order',
                     ]);
                     if (empty($book['status']['success'])) {
@@ -611,17 +670,17 @@ class StoreSettlementService
                 }
 
                 StoreSettlementPayment::create([
-                    'AgencyID'      => $agencyId,
-                    'UserSysId'     => $user->id,
+                    'AgencyID' => $agencyId,
+                    'UserSysId' => $user->id,
                     'settlement_id' => $s->id,
-                    'amount'        => $amt,
-                    'payment_mode'  => $paymentMode,
-                    'reference_no'  => $referenceNo,
-                    'remarks'       => $remarks,
-                    'payment_date'  => now(),
-                    'direction'     => $storePays ? 'store_pays' : 'store_receives',
+                    'amount' => $amt,
+                    'payment_mode' => $paymentMode,
+                    'reference_no' => $referenceNo,
+                    'remarks' => $remarks,
+                    'payment_date' => now(),
+                    'direction' => $storePays ? 'store_pays' : 'store_receives',
                     // payouts to the store carry the store's bank details; wallet debits (store pays GoerOne) have none
-                    'bank_details'  => $storePays ? null : $this->storeBankSnapshot($s->store_id),
+                    'bank_details' => $storePays ? null : $this->storeBankSnapshot($s->store_id),
                 ]);
 
                 $newPaid = bcadd($paid, $amt, 2);
@@ -629,9 +688,9 @@ class StoreSettlementService
                 if (bccomp($newPaid, $payable, 2) >= 0) {
                     $s->update([
                         'paid_amount' => $newPaid,
-                        'status'      => 'paid',
-                        'settled_by'  => $user->id,
-                        'settled_at'  => now(),
+                        'status' => 'paid',
+                        'settled_by' => $user->id,
+                        'settled_at' => now(),
                     ]);
                     $this->finalizeRedemptions($s->id, $user->id);
                 } else {
@@ -642,22 +701,23 @@ class StoreSettlementService
             });
 
             return [
-                'status'  => ['success' => true, 'httpStatus' => 200],
+                'status' => ['success' => true, 'httpStatus' => 200],
                 'message' => $settlement->status === 'paid' ? 'Settlement Paid Successfully' : 'Payment Added Successfully',
-                'data'    => $settlement->fresh(),
+                'data' => $settlement->fresh(),
             ];
         } catch (SettlementException $e) {
             return [
-                'status'  => ['success' => false, 'httpStatus' => $e->httpStatus],
+                'status' => ['success' => false, 'httpStatus' => $e->httpStatus],
                 'message' => $e->getMessage(),
-                'data'    => null,
+                'data' => null,
             ];
         } catch (\Throwable $e) {
             Log::error('Settlement payment failed', ['settlement_id' => $settlementId, 'error' => $e->getMessage()]);
+
             return [
-                'status'  => ['success' => false, 'httpStatus' => 500],
+                'status' => ['success' => false, 'httpStatus' => 500],
                 'message' => 'Unable to process settlement payment. Please try again.',
-                'data'    => null,
+                'data' => null,
             ];
         }
     }
@@ -672,7 +732,7 @@ class StoreSettlementService
         return DB::transaction(function () use ($settlementId, $agencyId) {
             $s = StoreSettlements::whereKey($settlementId)->lockForUpdate()->first();
 
-            if (!$s || ($agencyId !== null && (int) $s->AgencyID !== $agencyId)) {
+            if (! $s || ($agencyId !== null && (int) $s->AgencyID !== $agencyId)) {
                 throw new SettlementException('Settlement not found.', 404);
             }
             if ((int) $s->calc_version !== self::CALC_VERSION) {

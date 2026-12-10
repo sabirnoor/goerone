@@ -10,6 +10,7 @@ class StoreSettlements extends Model
     use HasFactory;
 
     protected $table = 'store_settlement';
+
     protected $fillable = [
         'store_id',
         'AgencyID',
@@ -38,6 +39,7 @@ class StoreSettlements extends Model
         'total_store_discount',
         'total_goerone_discount',
         'run_date',
+        'total_voucher_discount',
     ];
 
     protected $casts = [
@@ -52,6 +54,7 @@ class StoreSettlements extends Model
         'paid_amount' => 'decimal:2',
         'voucher_payable' => 'decimal:2',
         'voucher_commission' => 'decimal:2',
+        'total_voucher_discount' => 'decimal:2',
     ];
 
     public function store()

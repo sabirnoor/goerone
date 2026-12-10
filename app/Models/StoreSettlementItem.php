@@ -24,6 +24,7 @@ class StoreSettlementItem extends Model
         'ref_no',
         'txn_date',
         'description',
+        'voucher_discount',
     ];
 
     protected $casts = [
@@ -35,6 +36,7 @@ class StoreSettlementItem extends Model
         'pg_fee' => 'decimal:2',
         'eligible_on' => 'date',
         'txn_date' => 'datetime',
+        'voucher_discount' => 'decimal:2',
     ];
 
     public function settlement()
