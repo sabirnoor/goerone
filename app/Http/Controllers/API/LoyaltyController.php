@@ -2,7 +2,6 @@
 
 namespace App\Http\Controllers\API;
 
-use Illuminate\Support\Facades\Storage;
 use App\Http\Controllers\Controller;
 use App\Models\CustomerVoucher;
 use App\Models\incorporation_details;
@@ -23,52 +22,62 @@ use App\Models\StorePayment;
 use App\Models\StoresMapping;
 use App\Models\User;
 use App\Models\Users;
-use DateTime;
 use App\Models\Vouchers;
 use App\Models\WalletModel;
-use App\Services\OtpService;
-use App\Services\RewardService;
-use App\Services\Voucher\VoucherRedeemService;
-use Carbon\Carbon;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Validator;
-use Laravel\Sanctum\PersonalAccessToken;
-use Mpdf\Mpdf;
-use Illuminate\Support\Facades\File;
-use Illuminate\Support\Str;
-use Illuminate\Validation\Rule;
 use App\Services\EmailService;
 use App\Services\Notifications\GoerOneNotifier;
 use App\Services\NotifyMasterBellIcon;
-use Illuminate\Support\Facades\Log;
+use App\Services\OtpService;
+use App\Services\OzilConnectOtpService;
+use App\Services\RewardService;
+use App\Services\Voucher\VoucherRedeemService;
+use Carbon\Carbon;
+use DateTime;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Laravel\Sanctum\PersonalAccessToken;
+use Mpdf\Mpdf;
 
 // use App\Services\StorePaymentNotifier;
 // use App\Services\WhatsappNotification\GoeroneNotificationService;
 
 class LoyaltyController extends Controller
 {
-
     public $APP_URL;
+
     public $APP_NAME;
+
     public $API_URL;
+
     protected $otpService;
+
+    protected $ozilOtp;
+
     private $rewardService;
+
     protected $emailService;
-    public function __construct(OtpService $otpService, RewardService $rewardService, EmailService $emailService,)
+
+    public function __construct(OtpService $otpService, RewardService $rewardService, EmailService $emailService, OzilConnectOtpService $ozilOtp)
     {
         $this->APP_NAME = env('APP_NAME');
         $this->APP_URL = env('APP_URL');
         $this->API_URL = env('API_URL');
         $this->otpService = $otpService;
+        $this->ozilOtp = $ozilOtp;
         $this->rewardService = $rewardService;
         $this->emailService = $emailService;
     }
+
     public function getMaxDiscount(array $slabs, float $amount): float
     {
         foreach ($slabs as $slab) {
             $from = (float) $slab['from'];
-            $to   = $slab['to'] !== '' && $slab['to'] !== null ? (float) $slab['to'] : null;
+            $to = $slab['to'] !== '' && $slab['to'] !== null ? (float) $slab['to'] : null;
 
             if ($amount >= $from && ($to === null || $amount < $to)) {
                 return (float) $slab['max_discount'];
@@ -77,6 +86,7 @@ class LoyaltyController extends Controller
 
         return 0;
     }
+
     public function StorePaymentcallback(Request $request)
     {
         $ref = $request->input('ref'); // map to your gateway's field name
@@ -84,7 +94,7 @@ class LoyaltyController extends Controller
         DB::transaction(function () use ($request, $ref) {
             $payment = StorePayment::where('reference', $ref)->lockForUpdate()->first();
 
-            if (!$payment || $payment->status === 'success') {
+            if (! $payment || $payment->status === 'success') {
                 return; // unknown ref or duplicate callback (idempotent)
             }
 
@@ -95,17 +105,18 @@ class LoyaltyController extends Controller
                     'status' => 'failed',
                     'gateway_response' => $request->all(),
                 ]);
+
                 return;
             }
 
             $isSuccess = $request->input('status') === 'SUCCESS'; // map to gateway's value
 
             $payment->update([
-                'status'           => $isSuccess ? 'success' : 'failed',
-                'gateway_txn_id'   => $request->input('gateway_txn_id'),
-                'payment_method'   => $request->input('method'),
+                'status' => $isSuccess ? 'success' : 'failed',
+                'gateway_txn_id' => $request->input('gateway_txn_id'),
+                'payment_method' => $request->input('method'),
                 'gateway_response' => $request->all(),
-                'paid_at'          => $isSuccess ? now() : null,
+                'paid_at' => $isSuccess ? now() : null,
             ]);
         });
     }
@@ -116,7 +127,8 @@ class LoyaltyController extends Controller
         $percentAgencySTax = (float) $percentAgencySTax;
         $TaxAmount = ($intAmount - ($intAmount * (100 / (100 + $percentAgencySTax))));
         $NetPrice = ($intAmount - $TaxAmount);
-        return array('NetPrice' => $NetPrice, 'TaxAmount' => $TaxAmount);
+
+        return ['NetPrice' => $NetPrice, 'TaxAmount' => $TaxAmount];
     }
 
     public function redeemReward(Request $request)
@@ -124,7 +136,7 @@ class LoyaltyController extends Controller
         // Keep the authenticated account separate from the customer being charged.
         $authUser = $request->user();
 
-        if (!$authUser) {
+        if (! $authUser) {
             return response()->json([
                 'status' => ['success' => false, 'httpStatus' => 401],
                 'message' => 'Unauthenticated.',
@@ -133,7 +145,7 @@ class LoyaltyController extends Controller
 
         // A Store model does not have UserType. In that case resolve the customer
         // from the authenticated store's agency and the supplied user_id.
-        $isStore = !isset($authUser->UserType);
+        $isStore = ! isset($authUser->UserType);
 
         if ($isStore) {
             $AgencyID = (int) $authUser->AgencyID;
@@ -143,7 +155,7 @@ class LoyaltyController extends Controller
                 ->where('active', 1)
                 ->first();
 
-            if (!$user) {
+            if (! $user) {
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -181,21 +193,20 @@ class LoyaltyController extends Controller
                     'nullable',
                     'integer',
                     Rule::exists(LoyaltyReward::class, 'reward_id')
-                        ->where(fn($q) => $q->where('AgencyID', $AgencyID))
+                        ->where(fn ($q) => $q->where('AgencyID', $AgencyID)),
                 ],
                 'store_id' => [
                     'required',
                     'integer',
                     Rule::exists(Store::class, 'id')
-                        ->where(fn($q) => $q->where('AgencyID', $AgencyID))
-                ]
+                        ->where(fn ($q) => $q->where('AgencyID', $AgencyID)),
+                ],
 
             ], [
                 'order_amount.min' => 'The order amount must be greater than 0.',
                 'store_id' => 'Selected store is not found',
             ]);
         }
-
 
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
@@ -207,27 +218,28 @@ class LoyaltyController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
                     'httpStatus' => 422,
                 ],
                 'message' => implode(',', $errorArray),
-                'error' => $validator->errors()
+                'error' => $validator->errors(),
             ]);
         }
 
         // ---- Membership validity check (skip when this request is buying a membership) ----
         $isMembershipPurchase = ((int) ($request->mep ?? 0) === 1) || ((int) ($request->membershipId ?? 0) > 0);
 
-        if (!$isMembershipPurchase) {
+        if (! $isMembershipPurchase) {
             $activeCard = LoyaltyUserCard::where('AgencyID', $user->AgencyID)
                 ->where('user_id', $user->id)
                 ->where('status', 'active')
                 ->whereDate('deactivation_date', '>=', today())
                 ->exists();
 
-            if (!$activeCard) {
+            if (! $activeCard) {
                 // Did they ever have a membership? Then it has expired; otherwise they never bought one.
                 $hadMembership = LoyaltyUserCard::where('AgencyID', $user->AgencyID)
                     ->where('user_id', $user->id)
@@ -235,10 +247,10 @@ class LoyaltyController extends Controller
 
                 return response()->json([
                     'status' => [
-                        'success'    => false,
+                        'success' => false,
                         'httpStatus' => 403,
                     ],
-                    'code'    => $hadMembership ? 'MEMBERSHIP_EXPIRED' : 'NO_MEMBERSHIP',
+                    'code' => $hadMembership ? 'MEMBERSHIP_EXPIRED' : 'NO_MEMBERSHIP',
                     'message' => $hadMembership
                         ? 'Your membership has expired. Please renew your membership to redeem.'
                         : 'You do not have a membership. Please buy a membership first to redeem.',
@@ -252,7 +264,7 @@ class LoyaltyController extends Controller
             $membershipId = $request->membershipId ?? 0;
             $voucher_code = $request->voucher_code ?? null;
             $mep = $request->mep ?? 0;
-            
+
             $checkUserCardExist = LoyaltyUserCard::with('program')->select('user_card.*', 'loyalty_card.program_id')
                 ->leftjoin('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
                 ->where('user_card.AgencyID', $user->AgencyID)->where('user_card.user_id', $user->id)
@@ -304,8 +316,8 @@ class LoyaltyController extends Controller
                         $TotalAmounts = round($SubTotal + $TotalTaxAmount, 2);
                     } else {
                         // Inclusive: amount is already the payable total, so extract the GST from it
-                        $rev          = $this->calculateReverse($membership_amount, $gstRate);
-                        $SubTotal     = round($rev['NetPrice'], 2);
+                        $rev = $this->calculateReverse($membership_amount, $gstRate);
+                        $SubTotal = round($rev['NetPrice'], 2);
                         $TotalAmounts = round($membership_amount, 2);
                         // $SubTotal = round($membership_amount / (1 + $gstRate / 100), 2);
                         $TotalTaxAmount = round($TotalAmounts - $SubTotal, 2);
@@ -318,7 +330,7 @@ class LoyaltyController extends Controller
                     $usereward = $request->ur ?? 0;
 
                     $Itemid = 0;
-                    $mst_items = mst_items::where('name', 'like', '%' . $ItemName . '%')->where(function ($q) use ($AgencyID) {
+                    $mst_items = mst_items::where('name', 'like', '%'.$ItemName.'%')->where(function ($q) use ($AgencyID) {
                         $q->whereNull('AgencyID')
                             ->orWhere('AgencyID', $AgencyID);
                     })->first();
@@ -331,14 +343,14 @@ class LoyaltyController extends Controller
                         $points_to_redeem = $points_to_redeem;
 
                         $RewardRequest = [
-                            "points" => ($points_to_redeem),
-                            "description" => 'Used on Loyalty Redeem',
+                            'points' => ($points_to_redeem),
+                            'description' => 'Used on Loyalty Redeem',
                             'AgencyID' => $AgencyID,
                             'UserSysId' => $UserSysId,
-                            "payer_id" => $user->id,
-                            "payee_id" => $AgencyID,
-                            "RewardMode" => "Pay",
-                            "ReferenceNo" => $request->ref,
+                            'payer_id' => $user->id,
+                            'payee_id' => $AgencyID,
+                            'RewardMode' => 'Pay',
+                            'ReferenceNo' => $request->ref,
                             'PlanType' => 10,
                         ];
                         $redemption = $this->rewardService->transferPoints($RewardRequest);
@@ -349,6 +361,7 @@ class LoyaltyController extends Controller
                         }
                         if ($success == 0) {
                             DB::rollback();
+
                             return response()->json([
                                 'status' => [
                                     'success' => false,
@@ -361,16 +374,16 @@ class LoyaltyController extends Controller
 
                     if ($TotalAmount > 0) {
                         $wallet = [
-                            "customer_id" => $user->id,
-                            "amount" => round($TotalAmount, 2),
-                            "RefrenceNo" => isset($request->ref) ? $request->ref : date('YmdHis'),
-                            "PlanType" => 10,
-                            "Remark" => "VIP Membership",
-                            'PaymentMode' => $ItemName
+                            'customer_id' => $user->id,
+                            'amount' => round($TotalAmount, 2),
+                            'RefrenceNo' => isset($request->ref) ? $request->ref : date('YmdHis'),
+                            'PlanType' => 10,
+                            'Remark' => 'VIP Membership',
+                            'PaymentMode' => $ItemName,
                         ];
                         $WalletBook = WalletModel::bookingUsingWalletBalance($user, $wallet);
                         $currentDate = Carbon::now()->format('Y-m-d H:i:s');
-                        Storage::disk('public')->put('logs/membership/' . $currentDate . '_walletDebit.json', json_encode($WalletBook));
+                        Storage::disk('public')->put('logs/membership/'.$currentDate.'_walletDebit.json', json_encode($WalletBook));
                         $status = isset($WalletBook['status']['success']) ? $WalletBook['status']['success'] : 0;
                         $message = isset($WalletBook['message']) ? $WalletBook['message'] : 0;
                         if ($status == 0) {
@@ -389,13 +402,13 @@ class LoyaltyController extends Controller
                         $CreateNewcard = [
                             'AgencyID' => $AgencyID,
                             'UserSysId' => $UserSysId,
-                            "program_id" => $request->membershipId ?? 0,
-                            "status" => "active",
-                            "card_number" => $card_number,
-                            "card_type" => "premium",
-                            "issue_date" => $currentDate,
-                            "initial_points" => "0",
-                            "expiration_date" => $twoMonthsLater
+                            'program_id' => $request->membershipId ?? 0,
+                            'status' => 'active',
+                            'card_number' => $card_number,
+                            'card_type' => 'premium',
+                            'issue_date' => $currentDate,
+                            'initial_points' => '0',
+                            'expiration_date' => $twoMonthsLater,
                         ];
                         $card_id = LoyaltyCard::insertGetId($CreateNewcard);
                     }
@@ -418,10 +431,10 @@ class LoyaltyController extends Controller
                         'is_primary_card' => true,
                         'notes' => 'Auto Assign',
                         'activation_date' => $currentDate,
-                        'deactivation_date' => $twoMonthsLater
+                        'deactivation_date' => $twoMonthsLater,
                     ];
                     if (empty($mst_items)) {
-                        $Insert = array(
+                        $Insert = [
                             'AgencyID' => $AgencyID,
                             'UserSysId' => $UserSysId,
                             'types' => 1,
@@ -429,12 +442,12 @@ class LoyaltyController extends Controller
                             'HSNCode' => 998599,
                             'TaxPreference' => 1,
                             'SellingPrice' => $SubTotal,
-                            'Description' => 'GoerOne Membership ' . $ItemName,
+                            'Description' => 'GoerOne Membership '.$ItemName,
                             'taxrate' => 18,
                             'active' => 1,
                             'created_at' => date('Y-m-d H:i:s'),
                             'updated_at' => date('Y-m-d H:i:s'),
-                        );
+                        ];
                         $Itemid = mst_items::insertGetId($Insert);
                     } else {
                         $Itemid = $mst_items->id ?? 0;
@@ -445,11 +458,11 @@ class LoyaltyController extends Controller
                     $InvoiceNo = Invoices::generateInvoiceNo(($user->UserType == 1) ? $user->id : $user->AgencyID);
                     $notes = 'Dear Customer,<br>
                         I hope this message finds you well.<br><br>
-                        This is a friendly reminder to request that the payment for invoice ' . $InvoiceNo . ' be made before the due date of ' . $currentDateNote . '. Prompt payment would be greatly appreciated and will help us continue providing you with excellent service.<br><br>
+                        This is a friendly reminder to request that the payment for invoice '.$InvoiceNo.' be made before the due date of '.$currentDateNote.'. Prompt payment would be greatly appreciated and will help us continue providing you with excellent service.<br><br>
                         Please let us know if you have any questions or if there are any issues we can assist with.  <br><br>
                         Thank you for your attention to this matter.';
 
-                    $mst_currency = mst_currency::where("name", "LIKE", "%" . trim(($request->currency ?? 'INR')) . "%")->first();
+                    $mst_currency = mst_currency::where('name', 'LIKE', '%'.trim(($request->currency ?? 'INR')).'%')->first();
                     $checkMarkup = mst_markups::where('AgencyID', $user->AgencyID)->where('parent_id', 0)
                         ->where('upgrade_vip', 1)->first();
 
@@ -458,7 +471,7 @@ class LoyaltyController extends Controller
                     $InvoiceInsert['customer_id'] = $user->id;
                     $InvoiceInsert['TPSystemID'] = 0;
                     $InvoiceInsert['DueOnReceipt'] = 0;
-                    $InvoiceInsert['InvoiceCurrency'] = (isset($mst_currency->id) && !empty($mst_currency->id)) ? $mst_currency->id : 1;
+                    $InvoiceInsert['InvoiceCurrency'] = (isset($mst_currency->id) && ! empty($mst_currency->id)) ? $mst_currency->id : 1;
                     $InvoiceInsert['tdstcsApplied'] = 0;
                     $InvoiceInsert['invoiceNo'] = $InvoiceNo;
                     $InvoiceInsert['SupplierState'] = $agencyUser->details->mst_state_id ?? ($user->details->mst_state_id ?? 0);
@@ -469,8 +482,8 @@ class LoyaltyController extends Controller
                     $InvoiceInsert['tdstaxid'] = 0;
                     $InvoiceInsert['Notes'] = $notes;
                     $InvoiceInsert['TermsCondition'] = '';
-                    $InvoiceInsert['discount'] = 0; //isset($data['discount']) ? $data['discount'] : 0;
-                    $InvoiceInsert['TotalDiscount'] = 0; //isset($IntTotalDiscount) ? $IntTotalDiscount : 0;
+                    $InvoiceInsert['discount'] = 0; // isset($data['discount']) ? $data['discount'] : 0;
+                    $InvoiceInsert['TotalDiscount'] = 0; // isset($IntTotalDiscount) ? $IntTotalDiscount : 0;
                     $InvoiceInsert['SubTotal'] = isset($SubTotal) ? $SubTotal : 0;
                     $InvoiceInsert['TotalTaxAmount'] = isset($TotalTaxAmount) ? $TotalTaxAmount : 0;
                     $InvoiceInsert['TotalAmount'] = isset($TotalAmount) ? ($TotalAmount) : 0;
@@ -517,14 +530,14 @@ class LoyaltyController extends Controller
                     $updateData['updated_at'] = date('Y-m-d H:i:s');
                     incorporation_details::where('UserSysId', $UserSysId)->where('AgencyID', $AgencyID)->update($updateData);
                     $referral_earning = isset($user->details->referralUser->referral_earning) ? $user->details->referralUser->referral_earning : 0;
-                    if (!empty($user->details->referral_user_id) && $user->details->referral_user_id > 0 && $referral_earning > 0) {
+                    if (! empty($user->details->referral_user_id) && $user->details->referral_user_id > 0 && $referral_earning > 0) {
                         $walletInsert = [
-                            "payer_id" => $AgencyID,
-                            "payee_id" => $user->details->referral_user_id,
-                            "points" => round($referral_earning, 2),
-                            "RewardMode" => "Earn",
-                            "description" => "Referral Earning",
-                            "currency" => "INR"
+                            'payer_id' => $AgencyID,
+                            'payee_id' => $user->details->referral_user_id,
+                            'points' => round($referral_earning, 2),
+                            'RewardMode' => 'Earn',
+                            'description' => 'Referral Earning',
+                            'currency' => 'INR',
                         ];
                         $walletInsert['AgencyID'] = $AgencyID;
                         $walletInsert['UserSysId'] = $UserSysId;
@@ -535,10 +548,10 @@ class LoyaltyController extends Controller
                         $RewardInsert = [
                             'AgencyID' => $AgencyID,
                             'UserSysId' => $UserSysId,
-                            "payer_id" => $AgencyID,
-                            "payee_id" => $user->id,
-                            "points" => $welcome_coin,
-                            "RewardMode" => "Welcome",
+                            'payer_id' => $AgencyID,
+                            'payee_id' => $user->id,
+                            'points' => $welcome_coin,
+                            'RewardMode' => 'Welcome',
                             'PlanType' => 10,
                             'ReferenceNo' => $request->ref ?? '',
                             'description' => 'GoerOne Membership Welcome Reward',
@@ -547,22 +560,23 @@ class LoyaltyController extends Controller
                     }
                     DB::commit();
                     if (isset($request->mep) && $request->mep == 1) {
-                    //    Notification for membership purchase
-                    //    GoerOneNotifier::send('membership_purchased', [
-                    //         'customer_id'     => $user->id,
-                    //         'invoice_id'      => $invoice_id,        // <- triggers the PDF attachment
-                    //         'membership_name' => $ItemName,          // builder reads membership_name, not membership
-                    //         'amount'          => $TotalAmount,       // amount actually paid (after coins)
-                    //         'valid_till'      => $twoMonthsLater,
-                    //         'ref'             => $request->ref,
-                    //         'ip'              => $request->ip(),
-                    //         'payment_at'      => Carbon::now()->format('d M Y, h:i A'),
-                    //     ]);
+                        //    Notification for membership purchase
+                        //    GoerOneNotifier::send('membership_purchased', [
+                        //         'customer_id'     => $user->id,
+                        //         'invoice_id'      => $invoice_id,        // <- triggers the PDF attachment
+                        //         'membership_name' => $ItemName,          // builder reads membership_name, not membership
+                        //         'amount'          => $TotalAmount,       // amount actually paid (after coins)
+                        //         'valid_till'      => $twoMonthsLater,
+                        //         'ref'             => $request->ref,
+                        //         'ip'              => $request->ip(),
+                        //         'payment_at'      => Carbon::now()->format('d M Y, h:i A'),
+                        //     ]);
 
                         $checkUserCardExist = LoyaltyUserCard::with('usercard')->select('user_card.*', 'loyalty_card.program_id')
                             ->leftjoin('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
                             ->where('user_card.AgencyID', $user->AgencyID)->where('user_card.user_id', $user->id)
                             ->where('user_card.status', 'active')->first();
+
                         return response()->json([
                             'status' => [
                                 'success' => true,
@@ -582,7 +596,7 @@ class LoyaltyController extends Controller
 
             $referneceNo = $request->ref ?? null;
 
-            if (empty($request->storeToken) && !empty($request->store_id)) {
+            if (empty($request->storeToken) && ! empty($request->store_id)) {
                 $store = Store::where('AgencyID', $AgencyID)->where('id', $request->store_id)->first();
                 $token = $store->createToken('store-token')->plainTextToken;
                 $request->merge(['storeToken' => $token]);
@@ -590,13 +604,13 @@ class LoyaltyController extends Controller
             }
 
             $accessToken = PersonalAccessToken::findToken($request->storeToken);
-            if (!$accessToken) {
+            if (! $accessToken) {
                 return response()->json([
                     'status' => [
                         'success' => false,
                         'httpStatus' => 401,
                     ],
-                    'message' => 'Unauthorized Store'
+                    'message' => 'Unauthorized Store',
                 ]);
             }
             $TotalReddemPass = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('referneceNo', $referneceNo)->where('stores_id', $accessToken->tokenable_id)->count();
@@ -606,7 +620,7 @@ class LoyaltyController extends Controller
                         'success' => false,
                         'httpStatus' => 4001,
                     ],
-                    'message' => 'Redemption already processed.'
+                    'message' => 'Redemption already processed.',
                 ]);
             }
 
@@ -614,7 +628,7 @@ class LoyaltyController extends Controller
             $Reward = LoyaltyReward::select('*')->where('AgencyID', $AgencyID)->where('reward_id', $request->reward_id)->first();
             $result = [];
 
-            if (!empty($Reward)) {
+            if (! empty($Reward)) {
                 $result = calculateRewardDiscount(($request->order_amount ?? 0), $Reward->toArray());
             } else {
                 $Reward = LoyaltyReward::select('*')->where('AgencyID', $AgencyID)->where('isdefault', 1)->first();
@@ -626,13 +640,13 @@ class LoyaltyController extends Controller
             $rewardvalue = isset($Reward->rewardvalue) ? $Reward->rewardvalue : 0;
             $max_reward_value = isset($Reward->max_reward_value) ? $Reward->max_reward_value : 0;
 
-            $discount =  $result['commission'] ?? 0;
-            $store_discount =  $result['store_discount'] ?? 0;
-            $discountOwner =  $result['goerone_discount'] ?? 0;
+            $discount = $result['commission'] ?? 0;
+            $store_discount = $result['store_discount'] ?? 0;
+            $discountOwner = $result['goerone_discount'] ?? 0;
             $discountCust = $result['customer_discount'] ?? 0;
-            if ($rewardtype === 0 && !($request->order_amount < $ordervalue)) {
-                $rewardEarns = (($request->order_amount * (float)$rewardvalue) / 100);
-            } elseif ($rewardtype === 1 && !($request->order_amount < $ordervalue)) {
+            if ($rewardtype === 0 && ! ($request->order_amount < $ordervalue)) {
+                $rewardEarns = (($request->order_amount * (float) $rewardvalue) / 100);
+            } elseif ($rewardtype === 1 && ! ($request->order_amount < $ordervalue)) {
                 $rewardEarns = $rewardvalue;
             } else {
                 $rewardEarns = 0;
@@ -641,8 +655,7 @@ class LoyaltyController extends Controller
                 $rewardEarns = $max_reward_value;
             }
 
-
-            if (!empty($voucher_code)) {
+            if (! empty($voucher_code)) {
                 $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $accessToken->tokenable_id, null);
             }
 
@@ -651,8 +664,8 @@ class LoyaltyController extends Controller
             $request->merge(['card_id' => $card_id]);
             $request->merge(['status' => 'SUCCESS']);
             $accessToken->load(['tokenable' => function ($query) {
-                $query->select('id', 'store_name', 'email', 'OTPAllowed', 'swipelimit', 'monthlyswipe', 'FaceRecognition', 'noOfPass', 'vendortype', 'event_date', 'rewardrequired','platform_fee_payer',
-                'platform_fee'); // Add store fields
+                $query->select('id', 'store_name', 'email', 'OTPAllowed', 'swipelimit', 'monthlyswipe', 'FaceRecognition', 'noOfPass', 'vendortype', 'event_date', 'rewardrequired', 'platform_fee_payer',
+                    'platform_fee'); // Add store fields
             }]);
             $storeData = $accessToken->tokenable;
 
@@ -677,8 +690,8 @@ class LoyaltyController extends Controller
 
             $TotalRewardEarning = RewardEarn::TotalRewardEarning($user, ['user_id' => $request->user_id]);
 
-            $availablereward = isset($TotalRewardEarning->total_rewardearn) ? (float)$TotalRewardEarning->total_rewardearn : 0;
-            $rewardrequired = isset($storeData->rewardrequired) ? (float)$storeData->rewardrequired : 0;
+            $availablereward = isset($TotalRewardEarning->total_rewardearn) ? (float) $TotalRewardEarning->total_rewardearn : 0;
+            $rewardrequired = isset($storeData->rewardrequired) ? (float) $storeData->rewardrequired : 0;
 
             if ($storeData && $storeData->vendortype == 1) {
                 $eventDate = Carbon::parse($storeData->event_date);
@@ -689,7 +702,7 @@ class LoyaltyController extends Controller
                             'success' => false,
                             'httpStatus' => 403,
                         ],
-                        'message' => "This event has already expired"
+                        'message' => 'This event has already expired',
                     ]);
                 }
                 $TotalReddemPass = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('stores_id', $accessToken->tokenable_id)->count();
@@ -701,7 +714,7 @@ class LoyaltyController extends Controller
                             'success' => false,
                             'httpStatus' => 403,
                         ],
-                        'message' => "No more pass available"
+                        'message' => 'No more pass available',
                     ]);
                 }
                 if ($Isredeem > 0) {
@@ -710,7 +723,7 @@ class LoyaltyController extends Controller
                             'success' => false,
                             'httpStatus' => 403,
                         ],
-                        'message' => "The pass you already swiped for (or downloaded) has been successfully saved. Please check your Pass History to view and use it."
+                        'message' => 'The pass you already swiped for (or downloaded) has been successfully saved. Please check your Pass History to view and use it.',
                     ]);
                 }
 
@@ -720,7 +733,7 @@ class LoyaltyController extends Controller
                             'success' => false,
                             'httpStatus' => 403,
                         ],
-                        'message' => "Insufficient reward balance : to redeem this required at least " . $rewardrequired . " reward points"
+                        'message' => 'Insufficient reward balance : to redeem this required at least '.$rewardrequired.' reward points',
                     ]);
                 }
             }
@@ -735,7 +748,7 @@ class LoyaltyController extends Controller
                             'success' => false,
                             'httpStatus' => 403,
                         ],
-                        'message' => "No more pass available"
+                        'message' => 'No more pass available',
                     ]);
                 }
                 if (($todayCount >= $storeData->monthlyswipe) || ($yearCount >= $storeData->monthlyswipe)) {
@@ -744,7 +757,7 @@ class LoyaltyController extends Controller
                             'success' => false,
                             'httpStatus' => 403,
                         ],
-                        'message' => "We have detected that your limit has exceeded the maximum allowed number of swipes/transactions at this store/events"
+                        'message' => 'We have detected that your limit has exceeded the maximum allowed number of swipes/transactions at this store/events',
                     ]);
                 }
             }
@@ -754,12 +767,12 @@ class LoyaltyController extends Controller
             //     $verified = $this->otpService->verifyOtp($user, $request->phone, $otp);
             // } else {
             $verified = true;
-            //}
+            // }
 
             if ($verified) {
                 // $checkReward = StoresMapping::where('AgencyID', $AgencyID)->where('reward_id', $request->reward_id)
                 //     ->where('stores_id', $accessToken->tokenable_id)->where('isdelete', 0)->first();
-                $stores_id = !empty($accessToken->tokenable_id) ? $accessToken->tokenable_id : 0;
+                $stores_id = ! empty($accessToken->tokenable_id) ? $accessToken->tokenable_id : 0;
 
                 if ($accessToken && $stores_id > 0) {
                     // Verify the card belongs to the user
@@ -771,152 +784,154 @@ class LoyaltyController extends Controller
                                 $query->where('user_card.UserSysId', $user->id);
                             }
                         })->where('user_id', $request->user_id)->where('user_card.status', 'active')->where('card_id', $request->card_id)->exists();
-                        if (!$cardExists) {
+                    if (! $cardExists) {
                         return response()->json([
                             'status' => [
                                 'success' => false,
                                 'httpStatus' => 403,
                             ],
-                            'message' => 'The specified card does not belong to this user'
+                            'message' => 'The specified card does not belong to this user',
                         ]);
                     }
                     $usereward = $request->ur ?? 0;
                     $BookingAmount = ($request->order_amount - $discountCust);
-                    if($isCash == 0){
-                    $walletTransactions = WalletModel::from('wallet as w')->where('w.AgencyID', $AgencyID)
-                        ->where('w.customer_id', $user->id)
-                        ->where('w.RefrenceNo', $request->ref)
-                        ->where('w.PType', 'DR')
-                        ->whereNull('w.CreditSystemID')
-                        ->where('w.IsCreditPayment', false)
-                        ->where('w.is_profit', false)
-                        ->exists();
-                    if ($walletTransactions) {
-                        return response()->json([
-                            'status' => [
-                                'success' => false,
-                                'httpStatus' => 4001,
-                            ],
-                            'message' => 'Redemption already processed.'
-                        ]);
-                    }
-                    $UserCard = LoyaltyUserCard::with('program')->select('user_card.*', 'loyalty_card.program_id')
-                        ->leftjoin('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
-                        ->where('user_card.AgencyID', $user->AgencyID)->where('user_card.user_id', $user->id)
-                        ->where('user_card.status', 'active')->whereDate('user_card.deactivation_date', '>=', today())
-                        ->when($mep == 1, function ($query) use ($membershipId) {
-                            $query->where('loyalty_card.program_id', $membershipId);
-                        })->first();
-                    // $max_coin_usage_percent = ($UserCard->program->max_coin_usage_percent ?? 0);
-                    $coinPercent = min(100, max(0, (float) ($UserCard->program->max_coin_usage_percent ?? 0)));
-
-                    if ($usereward == 1) {
-                        $RewardSummary = $this->rewardService->getRewardSummary($user->id, $AgencyID);
-                        $coinBalance   = (float) ($RewardSummary['total_rewardearn'] ?? 0);
-                        $coinCap       = round(($BookingAmount * $coinPercent) / 100, 2);  // % of ORDER, not balance
-                        $points_to_redeem = round(min($coinBalance, $coinCap), 2); 
-                        // $points_to_redeem = isset($RewardSummary['total_rewardearn']) ? $RewardSummary['total_rewardearn'] : 0;
-                        if ($points_to_redeem > $BookingAmount) {
-                            $points_to_redeem = $BookingAmount;
-                        }
-                        // $points_to_redeem = (($points_to_redeem * (float)$max_coin_usage_percent) / 100);
-                        if ($points_to_redeem > 0) {
-                        $RewardRequest = [
-                            "points" => ($points_to_redeem),
-                            "description" => 'Used on Loyalty Redeem',
-                            'AgencyID' => $AgencyID,
-                            'UserSysId' => $UserSysId,
-                            "payer_id" => $user->id,
-                            "payee_id" => $AgencyID,
-                            "RewardMode" => "Pay",
-                            "ReferenceNo" => $request->ref,
-                            'PlanType' => 10,
-                        ];
-                        
-                        $redemption = $this->rewardService->transferPoints($RewardRequest);
-                        $success = $redemption['success'] ?? 0;
-                        $message = isset($redemption['message']) ? $redemption['message'] : 0;
-                        if ($success == 1) {
-                            $BookingAmount = ($BookingAmount - ($points_to_redeem));
-                        }
-                        if ($success == 0) {
-                            DB::rollback();
+                    if ($isCash == 0) {
+                        $walletTransactions = WalletModel::from('wallet as w')->where('w.AgencyID', $AgencyID)
+                            ->where('w.customer_id', $user->id)
+                            ->where('w.RefrenceNo', $request->ref)
+                            ->where('w.PType', 'DR')
+                            ->whereNull('w.CreditSystemID')
+                            ->where('w.IsCreditPayment', false)
+                            ->where('w.is_profit', false)
+                            ->exists();
+                        if ($walletTransactions) {
                             return response()->json([
                                 'status' => [
                                     'success' => false,
-                                    'httpStatus' => 1016,
+                                    'httpStatus' => 4001,
+                                ],
+                                'message' => 'Redemption already processed.',
+                            ]);
+                        }
+                        $UserCard = LoyaltyUserCard::with('program')->select('user_card.*', 'loyalty_card.program_id')
+                            ->leftjoin('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
+                            ->where('user_card.AgencyID', $user->AgencyID)->where('user_card.user_id', $user->id)
+                            ->where('user_card.status', 'active')->whereDate('user_card.deactivation_date', '>=', today())
+                            ->when($mep == 1, function ($query) use ($membershipId) {
+                                $query->where('loyalty_card.program_id', $membershipId);
+                            })->first();
+                        // $max_coin_usage_percent = ($UserCard->program->max_coin_usage_percent ?? 0);
+                        $coinPercent = min(100, max(0, (float) ($UserCard->program->max_coin_usage_percent ?? 0)));
+
+                        if ($usereward == 1) {
+                            $RewardSummary = $this->rewardService->getRewardSummary($user->id, $AgencyID);
+                            $coinBalance = (float) ($RewardSummary['total_rewardearn'] ?? 0);
+                            $coinCap = round(($BookingAmount * $coinPercent) / 100, 2);  // % of ORDER, not balance
+                            $points_to_redeem = round(min($coinBalance, $coinCap), 2);
+                            // $points_to_redeem = isset($RewardSummary['total_rewardearn']) ? $RewardSummary['total_rewardearn'] : 0;
+                            if ($points_to_redeem > $BookingAmount) {
+                                $points_to_redeem = $BookingAmount;
+                            }
+                            // $points_to_redeem = (($points_to_redeem * (float)$max_coin_usage_percent) / 100);
+                            if ($points_to_redeem > 0) {
+                                $RewardRequest = [
+                                    'points' => ($points_to_redeem),
+                                    'description' => 'Used on Loyalty Redeem',
+                                    'AgencyID' => $AgencyID,
+                                    'UserSysId' => $UserSysId,
+                                    'payer_id' => $user->id,
+                                    'payee_id' => $AgencyID,
+                                    'RewardMode' => 'Pay',
+                                    'ReferenceNo' => $request->ref,
+                                    'PlanType' => 10,
+                                ];
+
+                                $redemption = $this->rewardService->transferPoints($RewardRequest);
+                                $success = $redemption['success'] ?? 0;
+                                $message = isset($redemption['message']) ? $redemption['message'] : 0;
+                                if ($success == 1) {
+                                    $BookingAmount = ($BookingAmount - ($points_to_redeem));
+                                }
+                                if ($success == 0) {
+                                    DB::rollback();
+
+                                    return response()->json([
+                                        'status' => [
+                                            'success' => false,
+                                            'httpStatus' => 1016,
+                                        ],
+                                        'message' => $message,
+                                    ]);
+                                }
+                            }
+                        }
+                        $redm = [];
+                        if (! empty($voucher_code)) {
+                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null);
+
+                            $payable = ($validate['payable'] ?? 0);
+                            if ($payable > 0) {
+                                $redm = app(VoucherRedeemService::class)->redeem(
+                                    $user,
+                                    $voucher_code,
+                                    $request->order_amount,
+                                    'CustomerUsed',
+                                    $referneceNo
+                                );
+                                $BookingAmount = (($payable));
+                            }
+                        }
+                        $wallet = [
+                            'customer_id' => $user->id,
+                            'amount' => $BookingAmount,
+                            'RefrenceNo' => isset($request->ref) ? $request->ref : date('YmdHis'),
+                            'PlanType' => 10,
+                            'Remark' => 'Redeem at '.($storeData->store_name ?? 'Store'),
+                            'PaymentMode' => 'Redeem',
+                        ];
+                        if ($BookingAmount > 0) {
+                            $WalletBook = WalletModel::bookingUsingWalletBalance($user, $wallet);
+                            $status = isset($WalletBook['status']['success']) ? $WalletBook['status']['success'] : 0;
+                            $message = isset($WalletBook['message']) ? $WalletBook['message'] : 0;
+                        } else {
+                            $status = 1;
+                            $message = '';
+                        }
+
+                        if ($status == 0) {
+                            DB::rollback();
+
+                            return response()->json([
+                                'status' => [
+                                    'success' => false,
+                                    'httpStatus' => 1015,
                                 ],
                                 'message' => $message,
                             ]);
                         }
-                        }
                     }
-                    $redm = [];
-                    if (!empty($voucher_code)) {
-                        $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null);
 
-                        $payable = ($validate['payable'] ?? 0);
-                        if ($payable > 0) {
-                            $redm = app(VoucherRedeemService::class)->redeem(
-                                $user,
-                                $voucher_code,
-                                $request->order_amount,
-                                'CustomerUsed',
-                                $referneceNo
-                            );
-                            $BookingAmount = (($payable));
-                        }
-                    }
-                    $wallet = [
-                        "customer_id" => $user->id,
-                        "amount" => $BookingAmount,
-                        "RefrenceNo" => isset($request->ref) ? $request->ref : date('YmdHis'),
-                        "PlanType" => 10,
-                        "Remark" => "Redeem at " . ($storeData->store_name ?? 'Store'),
-                        'PaymentMode' => 'Redeem'
-                    ];
-                    if ($BookingAmount > 0) {
-                        $WalletBook = WalletModel::bookingUsingWalletBalance($user, $wallet);
-                        $status = isset($WalletBook['status']['success']) ? $WalletBook['status']['success'] : 0;
-                        $message = isset($WalletBook['message']) ? $WalletBook['message'] : 0;
-                    } else {
-                        $status = 1;
-                        $message = '';
-                    }
-            
-                    if ($status == 0) {
-                        DB::rollback();
-                        return response()->json([
-                            'status' => [
-                                'success' => false,
-                                'httpStatus' => 1015,
-                            ],
-                            'message' => $message,
-                        ]);
-                    }
-                        }
-                   
                     try {
                         $limit = 12;
                         $redem_id = 0;
                         for ($i = 0; $i < $limit; $i++) {
                             $redem_id .= mt_rand(0, 9);
                         }
-                        $uploadPath = public_path('uploads/redemption/' . $AgencyID . '/' . $stores_id . '/receipt');
+                        $uploadPath = public_path('uploads/redemption/'.$AgencyID.'/'.$stores_id.'/receipt');
 
                         // ✅ Create folder if not exists
-                        if (!File::exists($uploadPath)) {
+                        if (! File::exists($uploadPath)) {
                             File::makeDirectory($uploadPath, 0755, true);
                         }
                         // ✅ Check & upload file
                         if ($request->hasFile('receipt')) {
                             $file = $request->file('receipt');
                             // Generate unique file name
-                            $fileName = 'receipt_' . time() . '_' . Str::random(6) . '.' . $file->getClientOriginalExtension();
+                            $fileName = 'receipt_'.time().'_'.Str::random(6).'.'.$file->getClientOriginalExtension();
                             // Move file
                             $file->move($uploadPath, $fileName);
                             // Save path in DB (relative path recommended)
-                            $receipt = url('uploads/redemption/' . $AgencyID . '/' . $stores_id . '/receipt/' . $fileName);
+                            $receipt = url('uploads/redemption/'.$AgencyID.'/'.$stores_id.'/receipt/'.$fileName);
                         } else {
                             $receipt = null; // optional
                         }
@@ -930,17 +945,17 @@ class LoyaltyController extends Controller
                                 $request->reward_id,
                                 $AgencyID,
                                 $UserSysId,
-                                !empty($request->discount) ? $request->discount : 0,
-                                !empty($request->order_amount) ? $request->order_amount : 0,
+                                ! empty($request->discount) ? $request->discount : 0,
+                                ! empty($request->order_amount) ? $request->order_amount : 0,
                                 $stores_id,
                                 $store_discount,
-                                !empty($discountOwner) ? $discountOwner : 0,
-                                !empty($discountCust) ? $discountCust : 0,
-                                !empty($redem_id) ? 'GTR' . $redem_id : 0,
-                                !empty($receipt) ? $receipt : null,
-                                !empty($referneceNo) ? $referneceNo : null,
+                                ! empty($discountOwner) ? $discountOwner : 0,
+                                ! empty($discountCust) ? $discountCust : 0,
+                                ! empty($redem_id) ? 'GTR'.$redem_id : 0,
+                                ! empty($receipt) ? $receipt : null,
+                                ! empty($referneceNo) ? $referneceNo : null,
                                 $pgFee,
-                                $isCash
+                                $isCash,
                             ]
                         );
                         // Get the output parameters
@@ -953,13 +968,13 @@ class LoyaltyController extends Controller
                             if ($storeData && $storeData->vendortype == 1) {
 
                                 $RewardRedeem = [
-                                    "points" => ceil($rewardrequired),
-                                    "description" => 'Event Pass - ' . $storeData->store_name,
+                                    'points' => ceil($rewardrequired),
+                                    'description' => 'Event Pass - '.$storeData->store_name,
                                     'AgencyID' => $AgencyID,
                                     'UserSysId' => $UserSysId,
-                                    "payer_id" => $request->user_id,
-                                    "payee_id" => $AgencyID,
-                                    "RewardMode" => "Pay",
+                                    'payer_id' => $request->user_id,
+                                    'payee_id' => $AgencyID,
+                                    'RewardMode' => 'Pay',
                                     'PlanType' => 10,
                                     'redemption_id' => $redemption_id,
                                 ];
@@ -970,14 +985,14 @@ class LoyaltyController extends Controller
                                 $RewardInsert = [
                                     'AgencyID' => $AgencyID,
                                     'UserSysId' => $UserSysId,
-                                    "payer_id" => $AgencyID,
-                                    "payee_id" => $request->user_id,
-                                    "points" => $rewardEarns,
-                                    "RewardMode" => "Earn",
+                                    'payer_id' => $AgencyID,
+                                    'payee_id' => $request->user_id,
+                                    'points' => $rewardEarns,
+                                    'RewardMode' => 'Earn',
                                     'PlanType' => 10,
                                     'redemption_id' => $redemption_id,
                                     'ReferenceNo' => $request->ref ?? '',
-                                    'description' => 'Earn on Redeem Vendor ID - ' . $stores_id,
+                                    'description' => 'Earn on Redeem Vendor ID - '.$stores_id,
                                 ];
                                 $this->rewardService->addPointsTemp($RewardInsert);
                             }
@@ -986,26 +1001,26 @@ class LoyaltyController extends Controller
 
                             // bell notifications for the store
                             $notifier = app(NotifyMasterBellIcon::class);
-                            $custName = trim(($user->fname ?? '') . ' ' . ($user->lname ?? '')) ?: ($user->name ?? 'Customer');
+                            $custName = trim(($user->fname ?? '').' '.($user->lname ?? '')) ?: ($user->name ?? 'Customer');
 
                             $notifier->send('payment_received', 'store', (int) $stores_id, (int) $AgencyID, [
-                                'amount'        => (float) $request->order_amount,
-                                'net_amount'    => (float) $request->order_amount - ((float) $discount + (float) $store_discount),
-                                'customer'      => $custName,
-                                'ref'           => $referneceNo,
+                                'amount' => (float) $request->order_amount,
+                                'net_amount' => (float) $request->order_amount - ((float) $discount + (float) $store_discount),
+                                'customer' => $custName,
+                                'ref' => $referneceNo,
                                 'redemption_id' => $redemption_id,
-                            ], 'payment_received:' . $redemption_id);
+                            ], 'payment_received:'.$redemption_id);
 
-                             if ($rewardEarns > 0) {
+                            if ($rewardEarns > 0) {
                                 $notifier->send('cashback_pending', 'store', (int) $stores_id, (int) $AgencyID, [
-                                    'cashback'      => (float) $rewardEarns,
-                                    'customer'      => $custName,
-                                    'ref'           => $referneceNo,
+                                    'cashback' => (float) $rewardEarns,
+                                    'customer' => $custName,
+                                    'ref' => $referneceNo,
                                     'redemption_id' => $redemption_id,
-                                ], 'cashback_pending:' . $redemption_id);
+                                ], 'cashback_pending:'.$redemption_id);
                             }
-                            // For Notification to customer and store 
-                            // if ((int) ($request->mep ?? 0) !== 1) {   
+                            // For Notification to customer and store
+                            // if ((int) ($request->mep ?? 0) !== 1) {
                             //     GoerOneNotifier::send('store_payment', [
                             //         'customer_id' => $user->id,
                             //         'store_id'    => $store->id,
@@ -1027,7 +1042,7 @@ class LoyaltyController extends Controller
                                     'user_id' => $request->user_id,
                                     'card_id' => $request->card_id,
                                     'reward_id' => $request->reward_id,
-                                    'StoreId' => $stores_id
+                                    'StoreId' => $stores_id,
                                 ],
                                 'voucher' => $redm ?? [],
                                 'mep' => $request->mep ?? 0,
@@ -1036,38 +1051,42 @@ class LoyaltyController extends Controller
                             ], 200);
                         } else {
                             DB::rollback();
+
                             return response()->json([
                                 'status' => [
                                     'success' => false,
                                     'httpStatus' => 400,
                                 ],
                                 'message' => $message,
-                                'results' => $results
+                                'results' => $results,
                             ]);
                         }
                     } catch (\Exception $e) {
                         DB::rollback();
+
                         return response()->json([
                             'status' => [
                                 'success' => false,
                                 'httpStatus' => 500,
                             ],
                             'message' => 'Redemption processing failed',
-                            'error' => $e->getMessage()
+                            'error' => $e->getMessage(),
                         ]);
                     }
                 } else {
                     DB::rollback();
+
                     return response()->json([
                         'status' => [
                             'success' => false,
                             'httpStatus' => 202,
                         ],
-                        'message' => 'This reward is currently unavailable in your store'
+                        'message' => 'This reward is currently unavailable in your store',
                     ]);
                 }
             } else {
                 DB::rollback();
+
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -1078,6 +1097,7 @@ class LoyaltyController extends Controller
             }
         } catch (\Exception $e) {
             DB::rollback();
+
             return response()->json([
                 'status' => [
                     'success' => true,
@@ -1099,19 +1119,18 @@ class LoyaltyController extends Controller
                 'string',
                 // Rule::exists(LoyaltyRedemption::class, 'referneceNo')
                 //     ->where(fn($q) => $q->where('AgencyID', $AgencyID)->where('user_id', $request->user()->id))
-            ]
+            ],
         ]);
-            // GoerOneNotifier::send('membership_purchased', [
-            //                 'customer_id'     => 364,
-            //                 'invoice_id'      => 1025,        // <- triggers the PDF attachment
-            //                 'membership_name' => 'Goerone',          // builder reads membership_name, not membership
-            //                 'amount'          => 3675,       // amount actually paid (after coins)
-            //                 'valid_till'      => '27-11-2027',
-            //                 'ref'             => 'T9QBX87B5V',
-            //                 'ip'              => $request->ip(),
-            //                 'payment_at'      => Carbon::now()->format('d M Y, h:i A'),
-            //             ]);
-
+        // GoerOneNotifier::send('membership_purchased', [
+        //                 'customer_id'     => 364,
+        //                 'invoice_id'      => 1025,        // <- triggers the PDF attachment
+        //                 'membership_name' => 'Goerone',          // builder reads membership_name, not membership
+        //                 'amount'          => 3675,       // amount actually paid (after coins)
+        //                 'valid_till'      => '27-11-2027',
+        //                 'ref'             => 'T9QBX87B5V',
+        //                 'ip'              => $request->ip(),
+        //                 'payment_at'      => Carbon::now()->format('d M Y, h:i A'),
+        //             ]);
 
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
@@ -1123,19 +1142,20 @@ class LoyaltyController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
                     'httpStatus' => 422,
                 ],
                 'message' => implode(',', $errorArray),
-                'error' => $validator->errors()
+                'error' => $validator->errors(),
             ]);
         }
-            $cashPaid = null;
-            $coinsUsed = null;
+        $cashPaid = null;
+        $coinsUsed = null;
         try {
-        
+
             $referneceNo = $request->referneceNo ?? null;
             $checkUserCardExist = LoyaltyUserCard::with('usercard')->select('user_card.*', 'loyalty_card.program_id')
                 ->leftjoin('loyalty_card', 'loyalty_card.card_id', '=', 'user_card.card_id')
@@ -1154,31 +1174,31 @@ class LoyaltyController extends Controller
             $convertedData = [];
             if ($BalanceDR) {
                 $convertedData = [
-                    'id'                => $BalanceDR['id'],
-                    'AgencyID'          => $BalanceDR['AgencyID'],
-                    'CreditSystemID'    => null,
-                    'IsCreditPayment'   => false,
-                    'is_profit'         => 0,
-                    'UserSysId'         => $BalanceDR['UserSysId'],
-                    'customer_id'       => $BalanceDR['customer_id'],
-                    'PType'             => $BalanceDR['type'],
-                    'amount'            => $BalanceDR['points'],
-                    'RefrenceNo'        => $BalanceDR['ReferenceNo'],
-                    'BalanceAmount'     => $BalanceDR['balance_points'],
-                    'Remark'            => $BalanceDR['description'],
-                    'PlanType'          => $BalanceDR['PlanType'],
-                    'approved'          => $BalanceDR['status'] === 'SUCCESS' ? 1 : 0,
-                    'TrxId'             => null,
-                    'PaymentGUID'       => null,
-                    'PaymentMode'       => $BalanceDR['RewardMode'] === 'Pay' ? 'Redeem' : $BalanceDR['RewardMode'],
-                    'TDS'               => '0.00',
-                    'Notes'             => null,
-                    'PaymentDate'       => $BalanceDR['created_at'],
-                    'DueDate'           => null,
+                    'id' => $BalanceDR['id'],
+                    'AgencyID' => $BalanceDR['AgencyID'],
+                    'CreditSystemID' => null,
+                    'IsCreditPayment' => false,
+                    'is_profit' => 0,
+                    'UserSysId' => $BalanceDR['UserSysId'],
+                    'customer_id' => $BalanceDR['customer_id'],
+                    'PType' => $BalanceDR['type'],
+                    'amount' => $BalanceDR['points'],
+                    'RefrenceNo' => $BalanceDR['ReferenceNo'],
+                    'BalanceAmount' => $BalanceDR['balance_points'],
+                    'Remark' => $BalanceDR['description'],
+                    'PlanType' => $BalanceDR['PlanType'],
+                    'approved' => $BalanceDR['status'] === 'SUCCESS' ? 1 : 0,
+                    'TrxId' => null,
+                    'PaymentGUID' => null,
+                    'PaymentMode' => $BalanceDR['RewardMode'] === 'Pay' ? 'Redeem' : $BalanceDR['RewardMode'],
+                    'TDS' => '0.00',
+                    'Notes' => null,
+                    'PaymentDate' => $BalanceDR['created_at'],
+                    'DueDate' => null,
                     'profit_booking_id' => null,
-                    'currency'          => 'INR',
-                    'credit_refund'     => 0,
-                    'created_at'        => $BalanceDR['created_at'],
+                    'currency' => 'INR',
+                    'credit_refund' => 0,
+                    'created_at' => $BalanceDR['created_at'],
                 ];
             }
             $walletTransactions = WalletModel::from('wallet as w')->where('w.AgencyID', $AgencyID)
@@ -1201,38 +1221,38 @@ class LoyaltyController extends Controller
             $cashPaid = round((float) ($walletTransactions->amount ?? 0), 2);
 
             $membershipSummary = null;
-                
-            if (!empty($checkUserCardExist)) {
-                   $program  = LoyaltyProgram::getMembershipDetails($checkUserCardExist->program_id);
-                   $gstRate  = 18;
-                   $gstType  = (int) ($program->gst_type ?? 0); // 0 = inclusive, 1 = exclusive
-                   $listFee  = round((float) ($program->membership_amount ?? 0), 2);
 
-                   // $cashPaid  = round((float) ($walletTransactions->amount ?? 0), 2);
-                   // coins spent on this purchase (the "Pay" row, not the Welcome row)
-                   // $coinsUsed = (!empty($BalanceDR) && ($BalanceDR['RewardMode'] ?? '') === 'Pay')
-                   //     ? round((float) $BalanceDR['points'], 2) : 0;
+            if (! empty($checkUserCardExist)) {
+                $program = LoyaltyProgram::getMembershipDetails($checkUserCardExist->program_id);
+                $gstRate = 18;
+                $gstType = (int) ($program->gst_type ?? 0); // 0 = inclusive, 1 = exclusive
+                $listFee = round((float) ($program->membership_amount ?? 0), 2);
 
-                   $totalPayable = round($cashPaid + $coinsUsed, 2);                 // incl. GST, after credit, before coins
-                   $taxable      = round($totalPayable / (1 + $gstRate / 100), 2);   // GST-excluded value
-                   $gstAmount    = round($totalPayable - $taxable, 2);
+                // $cashPaid  = round((float) ($walletTransactions->amount ?? 0), 2);
+                // coins spent on this purchase (the "Pay" row, not the Welcome row)
+                // $coinsUsed = (!empty($BalanceDR) && ($BalanceDR['RewardMode'] ?? '') === 'Pay')
+                //     ? round((float) $BalanceDR['points'], 2) : 0;
 
-                   // fee after credit: inclusive plans compare on gross, exclusive plans on the pre-GST base
-                   $feeAfterCredit = $gstType === 1 ? $taxable : $totalPayable;
-                   $creditUsed     = max(0, round($listFee - $feeAfterCredit, 2));
+                $totalPayable = round($cashPaid + $coinsUsed, 2);                 // incl. GST, after credit, before coins
+                $taxable = round($totalPayable / (1 + $gstRate / 100), 2);   // GST-excluded value
+                $gstAmount = round($totalPayable - $taxable, 2);
 
-                   $membershipSummary = [
-                       'gst_type'      => $gstType,
-                       'gst_rate'      => $gstRate,
-                       'list_fee'      => $listFee,
-                       'credit_used'   => $creditUsed,
-                       'taxable'       => $taxable,
-                       'gst_amount'    => $gstAmount,
-                       'total_payable' => $totalPayable,
-                       'coins_used'    => $coinsUsed,
-                       'cash_paid'     => $cashPaid,
-                   ];
-                }
+                // fee after credit: inclusive plans compare on gross, exclusive plans on the pre-GST base
+                $feeAfterCredit = $gstType === 1 ? $taxable : $totalPayable;
+                $creditUsed = max(0, round($listFee - $feeAfterCredit, 2));
+
+                $membershipSummary = [
+                    'gst_type' => $gstType,
+                    'gst_rate' => $gstRate,
+                    'list_fee' => $listFee,
+                    'credit_used' => $creditUsed,
+                    'taxable' => $taxable,
+                    'gst_amount' => $gstAmount,
+                    'total_payable' => $totalPayable,
+                    'coins_used' => $coinsUsed,
+                    'cash_paid' => $cashPaid,
+                ];
+            }
 
             return response()->json([
                 'status' => [
@@ -1243,7 +1263,7 @@ class LoyaltyController extends Controller
                 'cashback_status' => ($BalanceTemp > 0) ? false : true,
                 'cashback' => ($BalanceTemp > 0) ? $BalanceTemp : $Balance,
                 'data' => $ReddemPass,
-                'transactions' => !empty($walletTransactions) ? $walletTransactions : $convertedData,
+                'transactions' => ! empty($walletTransactions) ? $walletTransactions : $convertedData,
                 'payment' => empty($walletTransactions) ? false : true,
                 'rdm' => empty($ReddemPass) ? false : true,
                 'mep' => empty($checkUserCardExist) ? false : true,
@@ -1251,7 +1271,7 @@ class LoyaltyController extends Controller
                 'UsedVoucher' => ($UsedVoucher) ? true : false,
                 'membership_summary' => $membershipSummary,
                 'coins_used' => $coinsUsed,
-                'cash_paid'  => $cashPaid,
+                'cash_paid' => $cashPaid,
                 'VoucherAmount' => ($UsedVoucher->voucher->voucher_price ?? 0),
             ]);
         } catch (\Exception $e) {
@@ -1268,16 +1288,18 @@ class LoyaltyController extends Controller
     public function calculateServiceTax($intAmount, $percentAgencySTax)
     {
         $intAmount = (float) $intAmount;
-        $intNetSTax = (($intAmount * (float)$percentAgencySTax) / 100);
+        $intNetSTax = (($intAmount * (float) $percentAgencySTax) / 100);
         $BasePriceWithSTax = $intNetSTax + $intAmount;
-        $arrSerciceTax = array(
-            "BasePrice" => $intAmount,
-            "serviceTaxAmount" => $intNetSTax,
-            "BasePriceWithSTax" => $BasePriceWithSTax,
-            "ServiceTaxPercentage" => $percentAgencySTax,
-        );
+        $arrSerciceTax = [
+            'BasePrice' => $intAmount,
+            'serviceTaxAmount' => $intNetSTax,
+            'BasePriceWithSTax' => $BasePriceWithSTax,
+            'ServiceTaxPercentage' => $percentAgencySTax,
+        ];
+
         return $arrSerciceTax;
     }
+
     public function loyaltyCard(Request $request)
     {
         try {
@@ -1317,6 +1339,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function loyaltyCardUnAssign(Request $request)
     {
         try {
@@ -1358,6 +1381,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function loyaltyUserCard(Request $request)
     {
         try {
@@ -1399,6 +1423,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function loyaltyReward(Request $request)
     {
         try {
@@ -1435,6 +1460,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function loyaltyRewardPrent(Request $request, $parent_id)
     {
         try {
@@ -1470,6 +1496,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function storeReward(Request $request)
     {
         try {
@@ -1527,19 +1554,19 @@ class LoyaltyController extends Controller
                             'httpStatus' => 422,
                         ],
                         'message' => 'Validation failed',
-                        'error' => $validator->errors()
+                        'error' => $validator->errors(),
                     ]);
                 }
                 $perPage = (isset($request->per_page) && $request->per_page > 0) ? $request->per_page : 25;
                 $user = $request->user();
                 $accessToken = PersonalAccessToken::findToken($request->storeToken);
-                if (!$accessToken) {
+                if (! $accessToken) {
                     return response()->json([
                         'status' => [
                             'success' => false,
                             'httpStatus' => 401,
                         ],
-                        'message' => 'Unauthorized Store'
+                        'message' => 'Unauthorized Store',
                     ]);
                 }
                 $AgencyID = ($user->UserType == 1) ? $user->id : $user->AgencyID;
@@ -1622,6 +1649,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function getRedemptionHistoryAll(Request $request)
     {
         try {
@@ -1662,6 +1690,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function getLoyaltyProgram(Request $request)
     {
         try {
@@ -1697,6 +1726,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function addcard(Request $request)
     {
         try {
@@ -1708,7 +1738,7 @@ class LoyaltyController extends Controller
                     'card_type' => 'required|max:191',
                     'card_number' => 'required',
                     'issue_date' => 'required',
-                    'expiration_date' => 'required'
+                    'expiration_date' => 'required',
                 ]);
                 if ($validator->fails()) {
                     $errors = json_encode($validator->messages());
@@ -1720,7 +1750,8 @@ class LoyaltyController extends Controller
                             }
                         }
                     }
-                    //print_r($errorArray);
+
+                    // print_r($errorArray);
                     return response()->json([
                         'status' => false,
                         'httpStatus' => 201,
@@ -1737,7 +1768,7 @@ class LoyaltyController extends Controller
                         'card_type' => $request->card_type,
                         'issue_date' => $request->issue_date,
                         'initial_points' => $request->initial_points,
-                        'expiration_date' => $request->expiration_date
+                        'expiration_date' => $request->expiration_date,
                     ];
                     $card_id = (isset($request->card_id) && $request->card_id > 0) ? $request->card_id : 0;
                     if ($card_id > 0) {
@@ -1779,6 +1810,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function addreward(Request $request)
     {
         DB::beginTransaction();
@@ -1809,10 +1841,10 @@ class LoyaltyController extends Controller
                     'ordervalue' => 'sometimes|nullable|numeric|gte:0',
                     'dealvalue' => 'required|numeric|gt:0',
                     // GoerOne discount fields are checked below, only when discount_enabled includes GoerOne.
-                    'custvalue'         => 'nullable|numeric|min:0|max:100',
+                    'custvalue' => 'nullable|numeric|min:0|max:100',
                     'goerone_discount_type' => 'nullable|in:0,1',
-                    'store_disc_type'   => 'nullable|in:0,1',
-                    'store_disc_value'  => 'nullable|numeric|min:0',
+                    'store_disc_type' => 'nullable|in:0,1',
+                    'store_disc_value' => 'nullable|numeric|min:0',
                 ]);
                 $slabs = [];
                 if ($validator->fails()) {
@@ -1825,7 +1857,8 @@ class LoyaltyController extends Controller
                             }
                         }
                     }
-                    //print_r($errorArray);
+
+                    // print_r($errorArray);
                     return response()->json([
                         'status' => false,
                         'httpStatus' => 201,
@@ -1834,10 +1867,11 @@ class LoyaltyController extends Controller
                     ]);
                 } else {
 
-                    $isStoreUser = !isset($user->UserType);
+                    $isStoreUser = ! isset($user->UserType);
 
                     $fail = function ($message) {
                         DB::rollback();
+
                         return response()->json([
                             'status' => ['success' => false, 'httpStatus' => 422],
                             'message' => $message,
@@ -1876,7 +1910,7 @@ class LoyaltyController extends Controller
                         }
                         // GoerOne share is not asked any more: the remainder for percentage, none for a fixed amount
                         // $ownerValue = $goeroneDiscType === 0 ? 100 - $custValue : 0;
-                        $ownerValue =  0;
+                        $ownerValue = 0;
 
                         [$slabs, $slabError] = LoyaltyReward::normalizeSlabs(
                             $request->maxdiscount_slabs,
@@ -1888,7 +1922,7 @@ class LoyaltyController extends Controller
                         }
                     }
 
-                    if (!$isStoreUser && !$goeroneOn && !$storeOn && !((float) $request->rewardvalue > 0)) {
+                    if (! $isStoreUser && ! $goeroneOn && ! $storeOn && ! ((float) $request->rewardvalue > 0)) {
                         return $fail('Enable at least one customer discount (GoerOne or Store) or set a cashback value.');
                     }
 
@@ -1908,11 +1942,11 @@ class LoyaltyController extends Controller
                             $storeDiscValue
                         );
                         if ($storeSlabError) {
-                            return $fail('Store discount - ' . $storeSlabError);
+                            return $fail('Store discount - '.$storeSlabError);
                         }
                     }
 
-                    $isStoreUser = !isset($user->UserType);
+                    $isStoreUser = ! isset($user->UserType);
                     $AgencyID = isset($user->UserType) && $user->UserType == 1 ? $user->id : $user->AgencyID;
                     $UserSysId = $isStoreUser ? $user->AgencyID : $user->id;
                     $storeId = $isStoreUser ? $user->id : null;
@@ -1925,19 +1959,20 @@ class LoyaltyController extends Controller
                     $isEdit = $reward_id > 0;
                     $rootId = $parent_id > 0 ? $parent_id : $reward_id; // parent row of the program group
                     $creatorStoreId = $isEdit ? LoyaltyReward::getCreatedByStore($reward_id) : null;
-                    $isStoreCreated = !empty($creatorStoreId);
+                    $isStoreCreated = ! empty($creatorStoreId);
                     $preservedStatus = [];
 
-                    if ($isStoreUser && $isEdit && (!$isStoreCreated || (int) $creatorStoreId !== (int) $user->id)) {
+                    if ($isStoreUser && $isEdit && (! $isStoreCreated || (int) $creatorStoreId !== (int) $user->id)) {
                         // Rewards created by admin (or by another store) are read-only for stores.
                         DB::rollback();
+
                         return response()->json([
                             'status' => ['success' => false, 'httpStatus' => 403],
                             'message' => 'This reward has been created by admin. If you want to change it, please contact admin.',
                         ]);
                     }
 
-                    if (!$isStoreUser && $isStoreCreated) {
+                    if (! $isStoreUser && $isStoreCreated) {
                         // Admin editing a store-created reward: status is only changed from the approval page.
                         $rootRow = LoyaltyReward::where('reward_id', $rootId)->where('AgencyID', $AgencyID)->first();
                         if ($rootRow) {
@@ -1970,7 +2005,7 @@ class LoyaltyController extends Controller
                             $CreateData = [
                                 'AgencyID' => $request->user()->UserType == 1 ? $request->user()->id : $request->user()->AgencyID,
                                 'UserSysId' => $UserSysId,
-                                'program_id' => $value, //$request->program_id,
+                                'program_id' => $value, // $request->program_id,
                                 // 'stores_id' => $request->stores_id,
                                 // Store-created rewards always start inactive until admin approves.
                                 'is_active' => $isStoreUser ? 0 : $request->is_active,
@@ -1978,23 +2013,23 @@ class LoyaltyController extends Controller
                                 'reward_name' => $request->reward_name,
                                 // 'stock_quantity' => 0,
                                 'description' => $request->description,
-                                'start_date' => (isset($request->start_date) && !empty($request->start_date) && $request->start_date !== "null") ? $request->start_date : null,
-                                'end_date' => (isset($request->end_date) && !empty($request->end_date) && $request->end_date !== "null") ? $request->end_date . ' 23:59:00' : null,
-                                'dealtype'         => isset($request->dealtype) ? (int)$request->dealtype : 0,
-                                'rewardtype'         => isset($request->rewardtype) ? (int)$request->rewardtype : 0,
-                                'dealvalue'         => isset($request->dealvalue) ? (float)$request->dealvalue : 0,
-                                'ownervalue'         => $ownerValue,
-                                'custvalue'         => $custValue,
-                                'ordervalue'         => isset($request->ordervalue) ? (float)$request->ordervalue : 0,
-                                'rewardvalue'         => isset($request->rewardvalue) ? (float)$request->rewardvalue : 0,
+                                'start_date' => (isset($request->start_date) && ! empty($request->start_date) && $request->start_date !== 'null') ? $request->start_date : null,
+                                'end_date' => (isset($request->end_date) && ! empty($request->end_date) && $request->end_date !== 'null') ? $request->end_date.' 23:59:00' : null,
+                                'dealtype' => isset($request->dealtype) ? (int) $request->dealtype : 0,
+                                'rewardtype' => isset($request->rewardtype) ? (int) $request->rewardtype : 0,
+                                'dealvalue' => isset($request->dealvalue) ? (float) $request->dealvalue : 0,
+                                'ownervalue' => $ownerValue,
+                                'custvalue' => $custValue,
+                                'ordervalue' => isset($request->ordervalue) ? (float) $request->ordervalue : 0,
+                                'rewardvalue' => isset($request->rewardvalue) ? (float) $request->rewardvalue : 0,
                                 'maxdiscount_slabs' => json_encode($slabs),
-                                'discount_enabled'  => $discountEnabled,
+                                'discount_enabled' => $discountEnabled,
                                 'goerone_discount_type' => $goeroneDiscType,
                                 'goerone_discount_source' => $goeroneDiscSource,
-                                'store_disc_type'   => $storeDiscType,
-                                'store_disc_value'  => $storeDiscValue,
+                                'store_disc_type' => $storeDiscType,
+                                'store_disc_value' => $storeDiscValue,
                                 'store_maxdiscount_slabs' => json_encode($storeSlabs),
-                                'max_reward_value'    => isset($request->max_reward_value) ? (float)$request->max_reward_value : 0,
+                                'max_reward_value' => isset($request->max_reward_value) ? (float) $request->max_reward_value : 0,
                             ];
                             if ($isStoreUser) {
                                 // Store users must never overwrite admin-controlled fields.
@@ -2014,7 +2049,7 @@ class LoyaltyController extends Controller
                                 $CreateData['approval_status'] = 0;
                                 $CreateData['is_active'] = 0;
                                 $CreateData['reject_reason'] = null;
-                            } elseif (!empty($preservedStatus)) {
+                            } elseif (! empty($preservedStatus)) {
                                 $CreateData = array_merge($CreateData, $preservedStatus);
                             }
                             $imagePath = '';
@@ -2022,15 +2057,14 @@ class LoyaltyController extends Controller
                                 $image = $request->file('reward_logo');
                                 $originalName = $request->file('reward_logo')->getClientOriginalName();
                                 $originalName = cleanImageName($originalName);
-                                $imageName = $originalName . '_' . time() . '_' . uniqid() . '.' . $image->getClientOriginalExtension();
+                                $imageName = $originalName.'_'.time().'_'.uniqid().'.'.$image->getClientOriginalExtension();
                                 // $imageName = $originalName; //. '.' . $image->getClientOriginalExtension();
                                 $image->move(public_path('uploads/reward'), $imageName);
-                                $imagePath = 'uploads/reward/' . $imageName;
+                                $imagePath = 'uploads/reward/'.$imageName;
                             }
-                            if (!empty($imagePath)) {
-                                $CreateData['reward_logo'] = $this->APP_URL . '/' . $imagePath;
+                            if (! empty($imagePath)) {
+                                $CreateData['reward_logo'] = $this->APP_URL.'/'.$imagePath;
                             }
-
 
                             if ($reward_id > 0 && $exists) {
                                 $CreateData['updated_at'] = date('Y-m-d H:i:s');
@@ -2061,8 +2095,8 @@ class LoyaltyController extends Controller
                                             ->where('reward_id', $rootId)->first();
                                         if ($root) {
                                             $inherit = [
-                                                'store_disc_type'         => $root->store_disc_type,
-                                                'store_disc_value'        => $root->store_disc_value,
+                                                'store_disc_type' => $root->store_disc_type,
+                                                'store_disc_value' => $root->store_disc_value,
                                                 'store_maxdiscount_slabs' => $root->getRawOriginal('store_maxdiscount_slabs'),
                                             ];
                                             if ($isStoreUser) {
@@ -2079,7 +2113,6 @@ class LoyaltyController extends Controller
                                             $CreateData = $CreateData + array_diff_key($inherit, $CreateData);
                                         }
                                     }
-
 
                                     if ($isStoreUser) {
                                         $CreateData += LoyaltyReward::ADMIN_FIELD_DEFAULTS;
@@ -2161,7 +2194,7 @@ class LoyaltyController extends Controller
                                         // Admin editing a store-created reward: store assignment is locked.
                                         // Only a newly created child (program) row needs mappings, copied from the parent.
                                         $hasMapping = StoresMapping::where('reward_id', $insertGetId)->where('isdelete', 0)->exists();
-                                        if (!$hasMapping) {
+                                        if (! $hasMapping) {
                                             foreach (StoresMapping::where('reward_id', $rootId)->where('isdelete', 0)->get() as $m) {
                                                 StoresMapping::insert([
                                                     'AgencyID' => $m->AgencyID,
@@ -2203,6 +2236,7 @@ class LoyaltyController extends Controller
                                 DB::commit();
                             } else {
                                 DB::rollback();
+
                                 return response()->json([
                                     'status' => [
                                         'success' => false,
@@ -2213,14 +2247,14 @@ class LoyaltyController extends Controller
                             }
                         }
 
-                        if (!$isStoreUser && $isStoreCreated) {
+                        if (! $isStoreUser && $isStoreCreated) {
                             LoyaltyReward::syncAdminFields($AgencyID, $rootId, [
-                                'rewardtype'        => (int) $request->rewardtype,
-                                'rewardvalue'       => (float) $request->rewardvalue,
-                                'max_reward_value'  => (float) $request->max_reward_value,
-                                'custvalue'         => $custValue,
-                                'ownervalue'        => $ownerValue,
-                                'discount_enabled'  => $discountEnabled,
+                                'rewardtype' => (int) $request->rewardtype,
+                                'rewardvalue' => (float) $request->rewardvalue,
+                                'max_reward_value' => (float) $request->max_reward_value,
+                                'custvalue' => $custValue,
+                                'ownervalue' => $ownerValue,
+                                'discount_enabled' => $discountEnabled,
                                 'goerone_discount_type' => $goeroneDiscType,
                                 'goerone_discount_source' => $goeroneDiscSource,
                                 'maxdiscount_slabs' => json_encode($slabs),
@@ -2243,7 +2277,7 @@ class LoyaltyController extends Controller
                             }
 
                             $message = ($isEdit ? 'Reward updated' : 'Reward created')
-                                . ' and sent for admin approval. It stays inactive until admin approves it.';
+                                .' and sent for admin approval. It stays inactive until admin approves it.';
                         }
 
                         return response()->json([
@@ -2259,6 +2293,7 @@ class LoyaltyController extends Controller
             }
         } catch (\Throwable $th) {
             DB::rollback();
+
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -2268,6 +2303,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     /**
      * Admin approval queue (store-created rewards).
      * POST: status = pending | rejected | approved | all, per_page
@@ -2276,7 +2312,7 @@ class LoyaltyController extends Controller
     {
         try {
             $user = $request->user();
-            if (!LoyaltyReward::canApprove($user)) {
+            if (! LoyaltyReward::canApprove($user)) {
                 return response()->json([
                     'status' => ['success' => false, 'httpStatus' => 403],
                     'message' => 'Only admin can view reward approvals.',
@@ -2305,7 +2341,7 @@ class LoyaltyController extends Controller
     {
         try {
             $user = $request->user();
-            if (!LoyaltyReward::canApprove($user)) {
+            if (! LoyaltyReward::canApprove($user)) {
                 return response()->json([
                     'status' => ['success' => false, 'httpStatus' => 403],
                     'message' => 'Only admin can approve rewards.',
@@ -2334,7 +2370,6 @@ class LoyaltyController extends Controller
         }
     }
 
-
     /**
      * Store deactivates its own approved reward.
      * POST: reward_id
@@ -2345,7 +2380,7 @@ class LoyaltyController extends Controller
             $user = $request->user();
 
             // Store users do not have UserType in the existing auth convention.
-            if (!$user || isset($user->UserType)) {
+            if (! $user || isset($user->UserType)) {
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -2376,7 +2411,7 @@ class LoyaltyController extends Controller
                 ->where('reward_id', $rewardId)
                 ->first();
 
-            if (!$row) {
+            if (! $row) {
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -2408,7 +2443,7 @@ class LoyaltyController extends Controller
                 ->where('reward_id', $rootId)
                 ->first();
 
-            if (!$root || (int) $root->approval_status !== 1) {
+            if (! $root || (int) $root->approval_status !== 1) {
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -2446,13 +2481,12 @@ class LoyaltyController extends Controller
         }
     }
 
-
     /** POST: reward_id, reject_reason (required) */
     public function rejectReward(Request $request)
     {
         try {
             $user = $request->user();
-            if (!LoyaltyReward::canApprove($user)) {
+            if (! LoyaltyReward::canApprove($user)) {
                 return response()->json([
                     'status' => ['success' => false, 'httpStatus' => 403],
                     'message' => 'Only admin can reject rewards.',
@@ -2506,7 +2540,8 @@ class LoyaltyController extends Controller
                             }
                         }
                     }
-                    //print_r($errorArray);
+
+                    // print_r($errorArray);
                     return response()->json([
                         'status' => false,
                         'httpStatus' => 201,
@@ -2524,15 +2559,15 @@ class LoyaltyController extends Controller
                         'UserSysId' => $request->user()->id,
                         'user_id' => $request->user_id,
                         'card_id' => $request->card_id,
-                        'points_balance' => (isset($request->points_balance) && !empty($request->points_balance)) ? $request->points_balance : 0,
+                        'points_balance' => (isset($request->points_balance) && ! empty($request->points_balance)) ? $request->points_balance : 0,
                         'status' => $request->status,
                         'card_number' => $MasterCardNo,
                         // 'card_number' => $MasterCardNo . $card_number['card_no'],
                         'card_no' => $card_number['card_no'],
                         'is_primary_card' => $request->is_primary_card,
-                        'notes' => !empty($request->notes) ? $request->notes : '',
-                        'activation_date' => (isset($request->activation_date) && !empty($request->activation_date) && $request->activation_date !== "null") ? $request->activation_date : null,
-                        'deactivation_date' => (isset($request->deactivation_date) && !empty($request->deactivation_date) && $request->deactivation_date !== "null") ? $request->deactivation_date . ' 23:59:00' : null
+                        'notes' => ! empty($request->notes) ? $request->notes : '',
+                        'activation_date' => (isset($request->activation_date) && ! empty($request->activation_date) && $request->activation_date !== 'null') ? $request->activation_date : null,
+                        'deactivation_date' => (isset($request->deactivation_date) && ! empty($request->deactivation_date) && $request->deactivation_date !== 'null') ? $request->deactivation_date.' 23:59:00' : null,
                     ];
 
                     $checkExist = LoyaltyUserCard::where('AgencyID', $AgencyID)->where('user_id', $request->user_id)->where('card_id', $request->card_id)->first();
@@ -2622,6 +2657,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function validateusercard(Request $request)
     {
         try {
@@ -2641,7 +2677,8 @@ class LoyaltyController extends Controller
                             }
                         }
                     }
-                    //print_r($errorArray);
+
+                    // print_r($errorArray);
                     return response()->json([
                         'status' => false,
                         'httpStatus' => 201,
@@ -2683,6 +2720,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function validateCustomer(Request $request)
     {
         try {
@@ -2702,7 +2740,8 @@ class LoyaltyController extends Controller
                             }
                         }
                     }
-                    //print_r($errorArray);
+
+                    // print_r($errorArray);
                     return response()->json([
                         'status' => false,
                         'httpStatus' => 201,
@@ -2721,32 +2760,31 @@ class LoyaltyController extends Controller
                         $cardDetails = LoyaltyUserCard::getvalidateCustomer($user, $request->all());
 
                         if ($user && $cardDetails) {
+                            $requestId = null;
                             if ($otp_required) {
-                                $user = User::where('id', $AgencyID)->where('active', 1)->first();
-                                $ipAddress = $request->ip();
-                                $OTPS = random_int(100000, 999999);
-                                $data = [
-                                    'OTPS' => $OTPS,
-                                    'logo' => GetLogo($user),
-                                ];
-                                $subject = 'OTP for User Account Verification';
-                                $body = view('emails.otp_send', $data)->render();
-                                $this->emailService->sendEmail(
-                                    $user,
-                                    $customer->email,
-                                    $subject,
-                                    $body,
-                                    $ipAddress
-                                );
-                                $to = $mobile; // recipient number
-                                $message = "Dear User, your OTP for CRM access is " . $OTPS . ". DO NOT SHARE the OTP. If you did not request an OTP contact us on our support number. Team CRMOZC";
-                                $otpRequest = $this->otpService->generateOtpNew(
-                                    $user,
-                                    $mobile,
-                                    $message,
-                                    $ipAddress,
-                                    $OTPS,
-                                );
+                                // OTP now generated/sent through OzilConnect (same as StoreAuthController).
+                                // Old local OTP + email flow kept below, commented, to be used later.
+                                // $user = User::where('id', $AgencyID)->where('active', 1)->first();
+                                // $ipAddress = $request->ip();
+                                // $OTPS = random_int(100000, 999999);
+                                // $data = ['OTPS' => $OTPS, 'logo' => GetLogo($user)];
+                                // $subject = 'OTP for User Account Verification';
+                                // $body = view('emails.otp_send', $data)->render();
+                                // $this->emailService->sendEmail($user, $customer->email, $subject, $body, $ipAddress);
+                                // $message = "Dear User, your OTP for CRM access is " . $OTPS . ". DO NOT SHARE the OTP. If you did not request an OTP contact us on our support number. Team CRMOZC";
+                                // $otpRequest = $this->otpService->generateOtpNew($user, $mobile, $message, $ipAddress, $OTPS);
+
+                                $otpRequest = $this->ozilOtp->generate($mobile);
+                                if (! $otpRequest['success']) {
+                                    return response()->json([
+                                        'status' => [
+                                            'success' => false,
+                                            'httpStatus' => 502,
+                                        ],
+                                        'message' => $otpRequest['message'],
+                                    ]);
+                                }
+                                $requestId = $otpRequest['request_id'];
                             }
 
                             return response()->json([
@@ -2755,6 +2793,7 @@ class LoyaltyController extends Controller
                                     'httpStatus' => 200,
                                 ],
                                 'message' => 'Success',
+                                'request_id' => $requestId,
                                 'data' => $cardDetails,
                             ]);
                         } else {
@@ -2828,6 +2867,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function getRedemptionReportCustomer(Request $request)
     {
         try {
@@ -2867,6 +2907,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function getRedemptionReportReward(Request $request)
     {
         try {
@@ -2906,6 +2947,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function getRedemptionReportApp(Request $request)
     {
         try {
@@ -2923,19 +2965,19 @@ class LoyaltyController extends Controller
                             'httpStatus' => 422,
                         ],
                         'message' => 'Validation failed',
-                        'error' => $validator->errors()
+                        'error' => $validator->errors(),
                     ]);
                 }
                 $perPage = (isset($request->per_page) && $request->per_page > 0) ? $request->per_page : 25;
                 $user = $request->user();
                 $accessToken = PersonalAccessToken::findToken($request->storeToken);
-                if (!$accessToken) {
+                if (! $accessToken) {
                     return response()->json([
                         'status' => [
                             'success' => false,
                             'httpStatus' => 401,
                         ],
-                        'message' => 'Unauthorized Store'
+                        'message' => 'Unauthorized Store',
                     ]);
                 }
                 $post['stores_id'] = $accessToken->tokenable_id;
@@ -3016,6 +3058,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function customerReward(Request $request)
     {
         try {
@@ -3056,6 +3099,7 @@ class LoyaltyController extends Controller
             ]);
         }
     }
+
     public function printPass(Request $request, $redem_id)
     {
         $AgencyID = $request->user()->UserType == 1 ? $request->user()->id : $request->user()->AgencyID;
@@ -3069,7 +3113,7 @@ class LoyaltyController extends Controller
         // pr($DownloadData);
         // die;
         $mpdf = new Mpdf([
-            'tempDir' => __DIR__ . '/tmp',
+            'tempDir' => __DIR__.'/tmp',
             'mode' => 'utf-8',
             'displayDefaultOrientation' => false,
             'format' => 'A4',
@@ -3087,28 +3131,28 @@ class LoyaltyController extends Controller
         // $mpdf->setFooter('{PAGENO} / {nb}');
         $mpdf->WriteHTML($html);
 
-        $filename = $redem_id . '.pdf';
+        $filename = $redem_id.'.pdf';
 
         $header = [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => 'inline; filename="' . $filename . '"'
+            'Content-Disposition' => 'inline; filename="'.$filename.'"',
         ];
         $destinationPath = public_path('storage/upload/hotel/');
 
         // Ensure the folder exists
-        if (!file_exists($destinationPath)) {
+        if (! file_exists($destinationPath)) {
             mkdir($destinationPath, 0777, true);
         }
-        file_put_contents($destinationPath . $filename, $mpdf->Output($filename, "S"));
-        //Storage::disk('public')->put($destinationPath  . $filename, $mpdf->Output($filename, "S"));
+        file_put_contents($destinationPath.$filename, $mpdf->Output($filename, 'S'));
+        // Storage::disk('public')->put($destinationPath  . $filename, $mpdf->Output($filename, "S"));
         // Get file back from storage with the give header informations
         // $path = public_path('storage/' . $filename);
-        $path = $destinationPath . $filename;
+        $path = $destinationPath.$filename;
 
         if ($action == 1) {
             return response()->make($mpdf->Output($filename, 'S'), 200, [
                 'Content-Type' => 'application/pdf',
-                'Content-Disposition' => 'inline; filename="' . $filename . '"'
+                'Content-Disposition' => 'inline; filename="'.$filename.'"',
             ]);
         } else {
             return response()->download($path, '', $header);
@@ -3116,7 +3160,7 @@ class LoyaltyController extends Controller
         // pr($DownloadData);
         // die;
         pr($redemption_id);
-        die;
+        exit;
     }
 
     public function cityService(Request $request)
@@ -3204,7 +3248,7 @@ class LoyaltyController extends Controller
                 'httpStatus' => 200,
             ],
             'message' => $isServiceable
-                ? 'We currently provide service in ' . $city . '.'
+                ? 'We currently provide service in '.$city.'.'
                 : 'Currently we are not providing service at your location, please wait for us!',
             'data' => [
                 'serviceable' => $isServiceable,
@@ -3250,7 +3294,7 @@ class LoyaltyController extends Controller
             ->where('stores.AgencyID', $AgencyID);
 
         if ($keyword !== '') {
-            $like = '%' . strtolower($keyword) . '%';
+            $like = '%'.strtolower($keyword).'%';
 
             $query->selectRaw(
                 "CASE
@@ -3282,7 +3326,7 @@ class LoyaltyController extends Controller
             ->groupBy('id')
             ->map(function ($group) use ($priority, $keyword) {
                 $best = $keyword !== ''
-                    ? $group->sortBy(fn($row) => $priority[$row->matched_on] ?? 99)->first()
+                    ? $group->sortBy(fn ($row) => $priority[$row->matched_on] ?? 99)->first()
                     : $group->first();
 
                 return [
@@ -3315,7 +3359,7 @@ class LoyaltyController extends Controller
         ]);
     }
 
-    //To fetch Rewards ,vouchers and store details per store id
+    // To fetch Rewards ,vouchers and store details per store id
     public function storeRewardVouchers(Request $request)
     {
         try {
@@ -3369,7 +3413,7 @@ class LoyaltyController extends Controller
                     }
                 }
 
-                if (!$stores_id) {
+                if (! $stores_id) {
                     return response()->json([
                         'status' => [
                             'success' => false,
