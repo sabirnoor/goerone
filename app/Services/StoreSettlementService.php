@@ -29,6 +29,7 @@ use Illuminate\Support\Facades\Log;
  * voucher_discount = SUM(vouchers.voucher_price) of the customer_vouchers whose used_ref is the redemption's referneceNo.
  * The store is already paid for a voucher when it is purchased, so it is deducted from online / wallet redemptions.
  * On cash redemptions the store just collected less cash: the value is recorded but does not change the amount.
+ * Exception: a GoerOne funded welcome voucher (customer_vouchers.funded_by = 0) is NOT deducted from the store.
  *
  * Settlement net = SUM(item amounts)
  *   net > 0  -> direction store_receives (recorded payout, no wallet debit)
@@ -105,7 +106,7 @@ class StoreSettlementService
     /**
      * Calculate one redemption. Pure function, no DB access.
      */
-    public static function calculateRedemption($r, string $voucherDiscount = '0.00'): array
+    public static function calculateRedemption($r, string $voucherDiscount = '0.00', string $goeroneVoucher = '0.00'): array
     {
         $order = self::dec($r->order_amount);
         $storeDisc = self::dec($r->store_discount);
@@ -121,7 +122,9 @@ class StoreSettlementService
         if (bccomp($billLeft, '0', 2) < 0) {
             $billLeft = '0.00';
         }
-        $voucherDisc = bccomp($voucherDiscount, $billLeft, 2) > 0 ? $billLeft : $voucherDiscount;
+        $voucherDisc = bccomp($voucherDiscount, $billLeft, 2) > 0 ? $billLeft : $voucherDiscount; // borne by the store
+        $billLeft = bcsub($billLeft, $voucherDisc, 2);
+        $goeroneVoucherDisc = bccomp($goeroneVoucher, $billLeft, 2) > 0 ? $billLeft : $goeroneVoucher; // borne by GoerOne
 
         if ($isCash) {
             // GoerOne receivable = commission - goerone_discount  => store's signed view is the negative
@@ -137,7 +140,8 @@ class StoreSettlementService
             'order_amount' => $order,
             'store_discount' => $storeDisc,
             'goerone_discount' => $goeroneDisc,
-            'voucher_discount' => $voucherDisc,
+            'voucher_discount' => bcadd($voucherDisc, $goeroneVoucherDisc, 2), // total used on the bill
+            'goerone_voucher_discount' => $goeroneVoucherDisc,
             'commission' => $commission,
             'pg_fee' => $pgFee,
         ];
@@ -164,12 +168,17 @@ class StoreSettlementService
                 $used = DB::table('customer_vouchers as cv')
                     ->join('vouchers as v', 'v.id', '=', 'cv.voucher_id')
                     ->where('cv.AgencyID', $agencyId)
+                    ->leftJoin('voucher_order_items as oi', 'oi.id', '=', 'cv.voucher_order_item_id')
                     ->whereIn('cv.used_ref', $chunk)
-                    ->get(['cv.used_ref', 'v.voucher_price']);
+                    // issued value, else the price it was bought at
+                    ->get(['cv.used_ref', 'cv.funded_by', DB::raw('COALESCE(cv.face_value, oi.unit_price, v.voucher_price) as value')]);
 
                 foreach ($used as $u) {
                     $key = self::refKey($u->used_ref);
-                    $map[$key] = bcadd($map[$key] ?? '0.00', self::dec($u->voucher_price), 2);
+                    $map[$key] ??= ['store' => '0.00', 'goerone' => '0.00'];
+                    // funded_by: null = purchased, 1 = store funded welcome, 0 = GoerOne funded welcome
+                    $payer = $u->funded_by !== null && (int) $u->funded_by === 0 ? 'goerone' : 'store';
+                    $map[$key][$payer] = bcadd($map[$key][$payer], self::dec($u->value), 2);
                 }
             }
         }
@@ -382,6 +391,7 @@ class StoreSettlementService
                     'store_discount' => $it['store_discount'],
                     'goerone_discount' => $it['goerone_discount'],
                     'voucher_discount' => $it['voucher_discount'],
+                    'goerone_voucher_discount' => $it['goerone_voucher_discount'],
                     'commission' => $it['commission'],
                     'pg_fee' => $it['pg_fee'],
                     'ref_no' => $it['ref_no'],
@@ -459,7 +469,7 @@ class StoreSettlementService
 
         foreach ($redemptions as $r) {
             $key = self::refKey($r->referneceNo);
-            $c = self::calculateRedemption($r, $voucherDiscounts[$key] ?? '0.00');
+            $c = self::calculateRedemption($r, $voucherDiscounts[$key]['store'] ?? '0.00', $voucherDiscounts[$key]['goerone'] ?? '0.00');
             unset($voucherDiscounts[$key]); // never apply the same voucher to a second redemption with this reference
             $c += [
                 'item_type' => 'redemption',
@@ -487,6 +497,7 @@ class StoreSettlementService
                 'store_discount' => self::dec($v->store_discount),
                 'goerone_discount' => self::dec($v->admin_discount),
                 'voucher_discount' => '0.00', // this row is the purchase itself, not a use
+                'goerone_voucher_discount' => '0.00',
                 'commission' => self::dec($v->commission_amount),
                 'pg_fee' => self::dec($v->pg_fee),
                 'ref_no' => $v->order_no,

@@ -3,29 +3,30 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Contracts\Auth\MustVerifyEmail;
-use Illuminate\Http\Request;
-use Inertia\Inertia;
-use Inertia\Response;
 use App\Http\Resources\Voucher\CustomerVoucherResource;
 use App\Http\Resources\Voucher\VoucherOrderResource;
 use App\Models\CustomerVoucher;
-use App\Models\EmailRequest;
 use App\Models\incorporation_details;
+use App\Models\RewardWallet;
 use App\Models\Store;
 use App\Models\VoucherOrder;
 use App\Models\Vouchers;
 use App\Services\EmailService;
 use App\Services\WhatsappNotification\GoeroneNotificationService;
-use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Contracts\Auth\MustVerifyEmail;
+use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Validator;
+use Inertia\Inertia;
+use Inertia\Response;
 
 class VouchersController extends Controller
 {
-
     public $APP_URL;
+
     public $APP_NAME;
+
     public function __construct()
     {
         $this->APP_URL = env('APP_URL');
@@ -34,9 +35,10 @@ class VouchersController extends Controller
 
     public function index(Request $request): Response
     {
-        die('index');
+        exit('index');
+
         return Inertia::render('Bus/Index', [
-            'mustVerifyEmail' => $request->user() instanceof MustVerifyEmail
+            'mustVerifyEmail' => $request->user() instanceof MustVerifyEmail,
         ]);
     }
 
@@ -50,7 +52,11 @@ class VouchersController extends Controller
             $membershipIds = is_array($rawMemberships) ? $rawMemberships : (json_decode($rawMemberships ?? '[]', true) ?: []);
             $membershipIds = array_values(array_unique(array_filter(array_map('intval', $membershipIds))));
 
+            // only admin can create a welcome voucher (no store, free, valid everywhere)
+            $isWelcome = (int) ($request->user()->UserType ?? 0) === 1 && $request->boolean('is_welcome');
+
             $validator = Validator::make($request->all(), [
+                'funded_by' => 'nullable|in:0,1',
                 'stores_id' => 'required',
                 'customer_type' => 'nullable|integer',
                 'no_of_voucher' => 'required',
@@ -63,11 +69,30 @@ class VouchersController extends Controller
                 'redemption_type' => 'required|in:1,2,3', // 1 = online, 2 = offline, 3 = both
                 // commission to GoerOne at redeem - optional, admin only (0 = percentage, 1 = fixed)
                 'comission_type' => 'nullable|in:0,1',
-                'comission_value' => 'nullable|numeric|min:0'
+                'comission_value' => 'nullable|numeric|min:0',
             ]);
 
-            $validator->after(function ($v) use ($request, $membershipIds) {
+            $validator->after(function ($v) use ($request, $membershipIds, $isWelcome) {
                 $errs = $v->errors();
+
+                // ONE ACTIVE WELCOME VOUCHER PER MEMBERSHIP: delete this block to allow more than one
+                if ($isWelcome && (int) $request->is_active === 1 && $membershipIds) {
+                    $taken = DB::table('vouchers as v')
+                        ->join('voucher_memberships as vm', 'vm.voucher_id', '=', 'v.id')
+                        ->join('loyalty_program as lp', 'lp.program_id', '=', 'vm.program_id')
+                        ->where('v.AgencyID', $request->user()->id)
+                        ->where('v.is_welcome', 1)
+                        ->where('v.is_active', 1)
+                        ->where('v.id', '!=', (int) $request->id) // editing itself is fine
+                        ->where(fn ($q) => $q->whereNull('v.valid_to')->orWhereDate('v.valid_to', '>=', today()))
+                        ->whereIn('vm.program_id', $membershipIds)
+                        ->get(['v.voucher_name', 'lp.program_name']);
+
+                    if ($taken->isNotEmpty()) {
+                        $list = $taken->map(fn ($t) => "{$t->program_name} ({$t->voucher_name})")->implode(', ');
+                        $errs->add('memberships', "Active welcome voucher already exists for: {$list}. Deactivate it first.");
+                    }
+                }
 
                 if (count($membershipIds) === 0) {
                     $errs->add('memberships', 'Select at least one membership');
@@ -105,6 +130,7 @@ class VouchersController extends Controller
                         }
                     }
                 }
+
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -128,14 +154,15 @@ class VouchersController extends Controller
                     $user = $request->user();
                     $isAgency = isset($user->UserType) && $user->UserType == 1;
 
-                    $AgencyID = $isAgency  ? $user->id : $user->AgencyID;
+                    $AgencyID = $isAgency ? $user->id : $user->AgencyID;
                     $UserSysId = $isAgency ? $user->id : $user->AgencyID;
-                    $createdByStore = $isAgency ? null  : $user->id;
+                    $createdByStore = $isAgency ? null : $user->id;
                     $approvalRequired = ! $isAgency;
 
                     if ($request->stores_id) {
                         $voucher_id = isset($request->id) ? $request->id : 0;
-                        $stores_ids = json_decode($request->stores_id, 1);
+                        // a welcome voucher is a single row without a store
+                        $stores_ids = $isWelcome ? [['id' => null]] : json_decode($request->stores_id, 1);
                         if (count($stores_ids) > 0) {
                             foreach ($stores_ids as $vl) {
                                 $exists = false;
@@ -162,14 +189,31 @@ class VouchersController extends Controller
                                     'max_discount_value' => $request->max_discount_value ?? 0,
                                     'min_purchase_value' => $request->min_purchase_value ?? 0,
                                     'terms_condition' => $request->terms_condition ?? 0,
-                                    'valid_from' => (!empty($request->valid_from) && $request->valid_from != "null") ? $request->valid_from : null,
-                                    'valid_to' => (!empty($request->valid_to) && $request->valid_from != "null") ? $request->valid_to : null,
+                                    'valid_from' => (! empty($request->valid_from) && $request->valid_from != 'null') ? $request->valid_from : null,
+                                    'valid_to' => (! empty($request->valid_to) && $request->valid_from != 'null') ? $request->valid_to : null,
                                 ];
+
+                                if ($isWelcome) {
+                                    $dataSet = array_merge($dataSet, [
+                                        'is_welcome' => 1,
+                                        'discount_source' => (int) ($request->funded_by ?? 0), // who pays: 0 = GoerOne, 1 = store
+                                        'redemption_type' => 1, // online only
+                                        'no_of_voucher' => 0,
+                                        'discount_type' => 1,
+                                        'discount_value' => 0,
+                                        'max_discount_value' => 0,
+                                        'gtcoin_required' => 0,
+                                        'required_value' => 0,
+                                    ]);
+                                }
 
                                 // Commission to GoerOne at redeem: only admin can set it (store edits never touch it)
                                 if ($isAgency) {
                                     $dataSet['comission_type'] = (int) ($request->comission_type ?? 0);
                                     $dataSet['comission_value'] = ($request->comission_value !== null && $request->comission_value !== '') ? $request->comission_value : 0;
+                                }
+                                if ($isWelcome) {
+                                    $dataSet['comission_value'] = 0;
                                 }
 
                                 // New vouchers from stores require approval.
@@ -180,12 +224,14 @@ class VouchersController extends Controller
                                     $dataSet['reject_reason'] = null;
                                 }
 
-                                if (!$exists && $voucher_id == 0) {
+                                if (! $exists && $voucher_id == 0) {
                                     // Set UserSysId only when creating a new voucher
                                     $dataSet['UserSysId'] = $UserSysId;
                                     $dataSet['created_by_store'] = $createdByStore;
                                     // 0 = admin funded discount, 1 = store funded discount (set once, never changed on edit)
-                                    $dataSet['discount_source'] = $isAgency ? 0 : 1;
+                                    if (! $isWelcome) {
+                                        $dataSet['discount_source'] = $isAgency ? 0 : 1;
+                                    }
                                     $dataSet['approval_status'] = $isAgency ? 1 : 0;
 
                                     $Entry = Vouchers::create($dataSet);
@@ -197,7 +243,14 @@ class VouchersController extends Controller
                                     })->first();
 
                                     if ($row) {
-                                        if ($row->used_status !== null) {
+                                        // a bought voucher can only be switched off; welcome codes keep their own value
+                                        if (! $row->is_welcome && CustomerVoucher::where('voucher_id', $row->id)->exists()) {
+                                            if ((int) $request->is_active === 0) {
+                                                $row->update(['is_active' => 0]);
+
+                                                continue;
+                                            }
+
                                             DB::rollBack();
 
                                             return response()->json([
@@ -212,6 +265,7 @@ class VouchersController extends Controller
                                             // Store can deactivate an already-approved voucher immediately.
                                             if ((int) $row->approval_status === 1 && (int) $request->is_active === 0) {
                                                 $row->update(['is_active' => 0]);
+
                                                 // Do not reset approval_status or submit for approval.
                                                 // Preserve all other existing voucher details.
                                                 continue;
@@ -259,6 +313,7 @@ class VouchersController extends Controller
                         }
                     }
                     DB::commit();
+
                     return [
                         'status' => [
                             'success' => true,
@@ -270,6 +325,7 @@ class VouchersController extends Controller
                     ];
                 } catch (\Exception $e) {
                     DB::rollback();
+
                     return [
                         'status' => [
                             'success' => false,
@@ -281,9 +337,10 @@ class VouchersController extends Controller
             }
         } else {
 
-            die('Bad request');
+            exit('Bad request');
         }
     }
+
     public function voucherList(Request $request)
     {
         $post = $request->all();
@@ -292,6 +349,7 @@ class VouchersController extends Controller
             try {
                 $perPage = (isset($request->per_page) && $request->per_page > 0) ? $request->per_page : 25;
                 $result = Vouchers::getVoucher($request->user(), $perPage, $post);
+
                 return [
                     'status' => [
                         'success' => true,
@@ -311,9 +369,10 @@ class VouchersController extends Controller
             }
         } else {
 
-            die('Bad request');
+            exit('Bad request');
         }
     }
+
     public function voucherListAPI(Request $request)
     {
         $post = $request->all();
@@ -323,6 +382,7 @@ class VouchersController extends Controller
 
                 $perPage = (isset($request->per_page) && $request->per_page > 0) ? $request->per_page : 25;
                 $result = Vouchers::getVoucherAPI($request->user(), $perPage, $post);
+
                 return [
                     'status' => [
                         'success' => true,
@@ -342,7 +402,7 @@ class VouchersController extends Controller
             }
         } else {
 
-            die('Bad request');
+            exit('Bad request');
         }
     }
 
@@ -351,11 +411,10 @@ class VouchersController extends Controller
     {
         DB::table('voucher_memberships')->where('voucher_id', $voucherId)->delete();
         DB::table('voucher_memberships')->insert(array_map(
-            fn($programId) => ['voucher_id' => $voucherId, 'program_id' => $programId],
+            fn ($programId) => ['voucher_id' => $voucherId, 'program_id' => $programId],
             $membershipIds
         ));
     }
-
 
     public function orders(Request $request)
     {
@@ -371,7 +430,7 @@ class VouchersController extends Controller
     public function order(Request $request, string $orderNo)
     {
         // $ipAddress = $request->ip();
-        
+
         // $companydetails = incorporation_details::where('UserSysId', $request->user()->id)->where('AgencyID', $request->user()->AgencyID)->first();
         // $data = [
         //         'mustVerifyEmail' => $request->user() instanceof MustVerifyEmail,
@@ -381,16 +440,16 @@ class VouchersController extends Controller
         //         'staff_phone' => '9650654575',
         //         'customer'       => 'Umar Akmal',
         //     ];
-            // $customeremail = 'umarakmal0712@gmail.com';
-            // $subject = 'Test Notification - GoerOne';
-            // $html = view('emails.test', $data)->render();
-            // $emailRequest = app(EmailService::class)->sendEmail(
-            //                 $request->user(),
-            //                 $customeremail,
-            //                 $subject,
-            //                 $html,
-            //                 $ipAddress
-            //             );
+        // $customeremail = 'umarakmal0712@gmail.com';
+        // $subject = 'Test Notification - GoerOne';
+        // $html = view('emails.test', $data)->render();
+        // $emailRequest = app(EmailService::class)->sendEmail(
+        //                 $request->user(),
+        //                 $customeremail,
+        //                 $subject,
+        //                 $html,
+        //                 $ipAddress
+        //             );
 
         // $only = $request->user()->agency->WhatsAppAllowed == 1 ? ['customer', 'staff'] : ['customer'];
 
@@ -401,7 +460,19 @@ class VouchersController extends Controller
             ->where('order_no', $orderNo)
             ->firstOrFail();
 
-        return (new VoucherOrderResource($order))->additional(['status' => true]);
+        $user = $request->user();
+        $AgencyID = $user->UserType == 1 ? $user->id : $user->AgencyID;
+
+        $coinsUsed = round((float) RewardWallet::where('AgencyID', $AgencyID)
+            ->where('payer_id', $user->id)
+            ->where('ReferenceNo', $order->order_no)
+            ->where('type', 'DR')
+            ->where('RewardMode', 'Pay')
+            ->where('status', '!=', 'FAILED')
+            ->sum('points'), 2);
+
+        return (new VoucherOrderResource($order))->additional(['status' => true, 'coins_used' => $coinsUsed]);
+        // return (new VoucherOrderResource($order))->additional(['status' => true]);
     }
 
     /** status = active | used | expired | cancelled (optional) */
@@ -411,17 +482,16 @@ class VouchersController extends Controller
 
         $vouchers = CustomerVoucher::with(['orderItem', 'order:id,order_no'])
             ->where('customer_id', $request->user()->id)
-            ->when($status === 'active', fn($q) => $q->where('status', 'active')
-                ->where(fn($w) => $w->whereNull('valid_to')->orWhereDate('valid_to', '>=', today())))
-            ->when($status === 'expired', fn($q) => $q->where(fn($w) => $w->where('status', 'expired')
-                ->orWhere(fn($x) => $x->where('status', 'active')->whereDate('valid_to', '<', today()))))
-            ->when(in_array($status, ['used', 'cancelled'], true), fn($q) => $q->where('status', $status))
+            ->when($status === 'active', fn ($q) => $q->where('status', 'active')
+                ->where(fn ($w) => $w->whereNull('valid_to')->orWhereDate('valid_to', '>=', today())))
+            ->when($status === 'expired', fn ($q) => $q->where(fn ($w) => $w->where('status', 'expired')
+                ->orWhere(fn ($x) => $x->where('status', 'active')->whereDate('valid_to', '<', today()))))
+            ->when(in_array($status, ['used', 'cancelled'], true), fn ($q) => $q->where('status', $status))
             ->latest()
             ->paginate($request->integer('per_page', 15));
 
         return CustomerVoucherResource::collection($vouchers)->additional(['status' => true]);
     }
-
 
     public function vouchervalidate(Request $request)
     {
@@ -440,6 +510,7 @@ class VouchersController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -450,25 +521,27 @@ class VouchersController extends Controller
             ]);
         }
         $authUser = $request->user();
+        $agencyId = (int) ($authUser->UserType ?? 0) === 1 ? $authUser->id : $authUser->AgencyID;
 
         if ($request->isMethod('post')) {
             $status = 'active';
             $store_id = $request->store_id ?? 0;
             try {
-                $voucher = CustomerVoucher::with('voucher', 'customer:id,name')->select('customer_vouchers.*', 'vouchers.store_id as voucher_store_id')
+                $isStoreUser = $authUser instanceof Store;
+                $ownStoreId = $isStoreUser ? $authUser->id : $store_id;
+
+                $voucher = CustomerVoucher::with('voucher', 'customer:id,name')
+                    ->select('customer_vouchers.*', 'vouchers.store_id as voucher_store_id', 'vouchers.is_welcome')
                     ->join('vouchers', 'customer_vouchers.voucher_id', '=', 'vouchers.id')
-                    ->when(function ($query) use ($authUser, $store_id) {
-                        if ($authUser instanceof Store) {
-                            return $query->where('vouchers.store_id', $authUser->id);
-                        } else {
-                            return $query->where('customer_vouchers.customer_id', $authUser->id)->where('vouchers.store_id', $store_id);
-                        }
-                    })
+                    ->where('customer_vouchers.AgencyID', $agencyId)
+                    // this store's voucher, or a welcome voucher (any store)
+                    ->where(fn ($q) => $q->where('vouchers.store_id', $ownStoreId)->orWhere('vouchers.is_welcome', 1))
+                    ->when(! $isStoreUser, fn ($q) => $q->where('customer_vouchers.customer_id', $authUser->id))
                     ->where('customer_vouchers.voucher_code', $request->voucher_code)
                     ->first();
 
                 // 1. Voucher code doesn't exist for this customer
-                if (!$voucher) {
+                if (! $voucher) {
                     return response()->json([
                         'status' => [
                             'success' => false,
@@ -479,7 +552,7 @@ class VouchersController extends Controller
                 }
 
                 // 2. Mandatory store check
-                if ((int) $voucher->voucher_store_id !== (int) $store_id) {
+                if (! $voucher->is_welcome && (int) $voucher->voucher_store_id !== (int) $store_id) {
                     return response()->json([
                         'status' => [
                             'success' => false,
@@ -508,9 +581,9 @@ class VouchersController extends Controller
                 // 4. Any other non-active state
                 if ($voucher->status !== 'active') {
                     $message = match ($voucher->status) {
-                        'used'      => 'This voucher has already been used.',
+                        'used' => 'This voucher has already been used.',
                         'cancelled' => 'This voucher has been cancelled.',
-                        default     => 'This voucher is inactive.',
+                        default => 'This voucher is inactive.',
                     };
 
                     return response()->json([
@@ -523,13 +596,15 @@ class VouchersController extends Controller
                 }
 
                 // 5. Valid voucher
+                $voucher->face_value = $voucher->faceValue();
+
                 return response()->json([
                     'status' => [
                         'success' => true,
                         'httpStatus' => 200,
                     ],
                     'message' => 'Voucher is valid.',
-                    'data'    => $voucher,
+                    'data' => $voucher,
                 ]);
             } catch (\Exception $e) {
                 return [
@@ -542,7 +617,7 @@ class VouchersController extends Controller
             }
         } else {
 
-            die('Bad request');
+            exit('Bad request');
         }
     }
 
@@ -557,8 +632,8 @@ class VouchersController extends Controller
         }
 
         $validator = Validator::make($request->all(), [
-            'id'            => 'required|integer',
-            'action'        => 'required|in:approve,reject',
+            'id' => 'required|integer',
+            'action' => 'required|in:approve,reject',
             'reject_reason' => 'required_if:action,reject|nullable|string|max:500',
         ], [
             'reject_reason.required_if' => 'Reject reason is required',
@@ -582,19 +657,19 @@ class VouchersController extends Controller
         if ($request->action === 'approve') {
             $voucher->update([
                 'approval_status' => 1,
-                'is_active'       => 1,
-                'reject_reason'   => null,
-                'reviewed_by'     => $user->id,
-                'reviewed_at'     => now(),
+                'is_active' => 1,
+                'reject_reason' => null,
+                'reviewed_by' => $user->id,
+                'reviewed_at' => now(),
             ]);
             $msg = 'Voucher approved and is now live';
         } else {
             $voucher->update([
                 'approval_status' => 2,
-                'is_active'       => 0,
-                'reject_reason'   => trim($request->reject_reason),
-                'reviewed_by'     => $user->id,
-                'reviewed_at'     => now(),
+                'is_active' => 0,
+                'reject_reason' => trim($request->reject_reason),
+                'reviewed_by' => $user->id,
+                'reviewed_at' => now(),
             ]);
             $msg = 'Voucher rejected';
         }

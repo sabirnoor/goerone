@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Http\Resources\Voucher\CustomerVoucherResource;
 use App\Models\CustomerVoucher;
 use App\Models\incorporation_details;
 use App\Models\Invoices;
@@ -31,11 +32,13 @@ use App\Services\OtpService;
 use App\Services\OzilConnectOtpService;
 use App\Services\RewardService;
 use App\Services\Voucher\VoucherRedeemService;
+use App\Services\Voucher\WelcomeVoucherService;
 use Carbon\Carbon;
 use DateTime;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
@@ -256,6 +259,14 @@ class LoyaltyController extends Controller
                         : 'You do not have a membership. Please buy a membership first to redeem.',
                 ], 403);
             }
+        }
+
+        // vouchers are for online / wallet payments only
+        if (! empty($request->voucher_code) && (int) $request->input('is_cash', 0) === 1) {
+            return response()->json([
+                'status' => ['success' => false, 'httpStatus' => 422],
+                'message' => 'Vouchers cannot be used on cash payments.',
+            ], 422);
         }
 
         DB::beginTransaction();
@@ -558,6 +569,12 @@ class LoyaltyController extends Controller
                         ];
                         $this->rewardService->addPoints($RewardInsert);
                     }
+                    // welcome voucher(s) of this membership; a failure here must not undo a paid membership
+                    try {
+                        app(WelcomeVoucherService::class)->issue($user, $AgencyID, (int) $request->membershipId, (string) $request->ref, $twoMonthsLater);
+                    } catch (\Throwable $e) {
+                        Log::error('Welcome voucher issue failed', ['user_id' => $user->id, 'ref' => $request->ref, 'error' => $e->getMessage()]);
+                    }
                     DB::commit();
                     if (isset($request->mep) && $request->mep == 1) {
                         //    Notification for membership purchase
@@ -656,7 +673,7 @@ class LoyaltyController extends Controller
             }
 
             if (! empty($voucher_code)) {
-                $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $accessToken->tokenable_id, null);
+                $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $accessToken->tokenable_id, null, (float) $request->order_amount);
             }
 
             $request->merge(['discount' => $discount]);
@@ -820,6 +837,20 @@ class LoyaltyController extends Controller
                             ->when($mep == 1, function ($query) use ($membershipId) {
                                 $query->where('loyalty_card.program_id', $membershipId);
                             })->first();
+                        // voucher comes off first, coins apply on what is left
+                        $redm = [];
+                        if (! empty($voucher_code)) {
+                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null, (float) $request->order_amount);
+                            $redm = app(VoucherRedeemService::class)->redeem(
+                                $user,
+                                $voucher_code,
+                                $request->order_amount,
+                                'CustomerUsed',
+                                $referneceNo
+                            );
+                            $BookingAmount = (float) ($validate['payable'] ?? 0);
+                        }
+
                         // $max_coin_usage_percent = ($UserCard->program->max_coin_usage_percent ?? 0);
                         $coinPercent = min(100, max(0, (float) ($UserCard->program->max_coin_usage_percent ?? 0)));
 
@@ -863,22 +894,6 @@ class LoyaltyController extends Controller
                                         'message' => $message,
                                     ]);
                                 }
-                            }
-                        }
-                        $redm = [];
-                        if (! empty($voucher_code)) {
-                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null);
-
-                            $payable = ($validate['payable'] ?? 0);
-                            if ($payable > 0) {
-                                $redm = app(VoucherRedeemService::class)->redeem(
-                                    $user,
-                                    $voucher_code,
-                                    $request->order_amount,
-                                    'CustomerUsed',
-                                    $referneceNo
-                                );
-                                $BookingAmount = (($payable));
                             }
                         }
                         $wallet = [
@@ -1100,7 +1115,7 @@ class LoyaltyController extends Controller
 
             return response()->json([
                 'status' => [
-                    'success' => true,
+                    'success' => false,
                     'httpStatus' => 500,
                 ],
                 'message' => $e->getMessage(),
@@ -1167,6 +1182,12 @@ class LoyaltyController extends Controller
 
             $UsedVoucher = CustomerVoucher::with('voucher')->where('AgencyID', $AgencyID)->where('used_ref', $referneceNo)
                 ->where('customer_id', $request->user()->id)->where('status', 'used')->first();
+
+            $welcomeVouchers = CustomerVoucher::with(['voucher', 'orderItem', 'order'])
+                ->where('AgencyID', $AgencyID)
+                ->where('customer_id', $user->id)
+                ->where('issue_ref', $referneceNo)
+                ->get();
 
             $BalanceTemp = $this->rewardService->getCustomerNetBalanceTemp($request->user()->id, $AgencyID, $referneceNo);
             $Balance = $this->rewardService->getCRTranByReference($request->user(), $referneceNo, $AgencyID);
@@ -1272,7 +1293,8 @@ class LoyaltyController extends Controller
                 'membership_summary' => $membershipSummary,
                 'coins_used' => $coinsUsed,
                 'cash_paid' => $cashPaid,
-                'VoucherAmount' => ($UsedVoucher->voucher->voucher_price ?? 0),
+                'VoucherAmount' => $UsedVoucher ? $UsedVoucher->faceValue() : 0,
+                'welcome_vouchers' => CustomerVoucherResource::collection($welcomeVouchers),
             ]);
         } catch (\Exception $e) {
             return response()->json([

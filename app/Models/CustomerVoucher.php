@@ -2,9 +2,9 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
-use Illuminate\Database\Eloquent\Builder;
 
 class CustomerVoucher extends Model
 {
@@ -20,6 +20,10 @@ class CustomerVoucher extends Model
         'status',
         'used_at',
         'used_ref',
+        // welcome vouchers
+        'face_value',
+        'funded_by',
+        'issue_ref',
     ];
 
     protected $casts = ['used_at' => 'datetime'];
@@ -28,31 +32,42 @@ class CustomerVoucher extends Model
     {
         return $this->belongsTo(User::class, 'customer_id')->without('details', 'agency', 'symbal');
     }
+
     public function order()
     {
         return $this->belongsTo(VoucherOrder::class, 'voucher_order_id');
     }
+
     public function voucher()
     {
         return $this->belongsTo(Vouchers::class, 'voucher_id')->with('store:id,store_name,address,phone');
     }
+
     public function orderItem()
     {
         return $this->belongsTo(VoucherOrderItem::class, 'voucher_order_item_id')->with('voucher');
     }
+
     /** Codes this customer can still redeem right now */
     public function scopeRedeemable(Builder $q, int $customerId): Builder
     {
         return $q->where('customer_id', $customerId)
             ->where('status', 'active')
-            ->where(fn($w) => $w->whereNull('valid_from')->orWhereDate('valid_from', '<=', today()))
-            ->where(fn($w) => $w->whereNull('valid_to')->orWhereDate('valid_to', '>=', today()));
+            ->where(fn ($w) => $w->whereNull('valid_from')->orWhereDate('valid_from', '<=', today()))
+            ->where(fn ($w) => $w->whereNull('valid_to')->orWhereDate('valid_to', '>=', today()));
+    }
+
+    /** What this code is worth: issued snapshot, else the price it was bought at */
+    public function faceValue(): float
+    {
+        return round((float) ($this->face_value ?? $this->orderItem?->unit_price ?? $this->voucher?->voucher_price ?? 0), 2);
     }
 
     public function isExpired(): bool
     {
         return $this->valid_to && Carbon::parse($this->valid_to)->endOfDay()->isPast();
     }
+
     /** 'active' becomes 'expired' automatically once valid_to has passed */
     public function getEffectiveStatusAttribute(): string
     {

@@ -2,11 +2,11 @@
 
 namespace App\Models;
 
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
-use Carbon\Carbon;
-use Illuminate\Database\Eloquent\Builder;
 
 class Vouchers extends Model
 {
@@ -46,6 +46,7 @@ class Vouchers extends Model
         'discount_source',
         'comission_type',
         'comission_value',
+        'is_welcome',
     ];
 
     protected $casts = [
@@ -58,6 +59,7 @@ class Vouchers extends Model
         'owner_share' => 'decimal:2',
         'comission_value' => 'decimal:2',
     ];
+
     /**
      * Relationships
      */
@@ -65,12 +67,14 @@ class Vouchers extends Model
     {
         return $this->belongsTo(Store::class, 'store_id');
     }
+
     /** Vouchers that can be sold on the portal right now */
     public function scopePurchasable(Builder $q): Builder
     {
         return $q->where('is_active', 1)
-            ->where(fn($w) => $w->whereNull('valid_to')->orWhereDate('valid_to', '>=', today()))
-            ->where(fn($w) => $w->whereNull('no_of_voucher')
+            ->where('is_welcome', 0)
+            ->where(fn ($w) => $w->whereNull('valid_to')->orWhereDate('valid_to', '>=', today()))
+            ->where(fn ($w) => $w->whereNull('no_of_voucher')
                 ->orWhere('no_of_voucher', 0)
                 ->orWhereColumn('sold_count', '<', 'no_of_voucher'));
     }
@@ -88,32 +92,33 @@ class Vouchers extends Model
 
     public function isPurchasable(): bool
     {
-        if (! $this->is_active) {
+        if (! $this->is_active || $this->is_welcome) {
             return false;
         }
         if ($this->valid_to && \Illuminate\Support\Carbon::parse($this->valid_to)->endOfDay()->isPast()) {
             return false;
         }
         $remaining = $this->remainingStock();
+
         return $remaining === null || $remaining > 0;
     }
-
 
     public function agency()
     {
         return $this->belongsTo(User::class, 'AgencyID');
     }
 
-    protected static function withMemberships($paginator,$userMembershipAmount = null) {
+    protected static function withMemberships($paginator, $userMembershipAmount = null)
+    {
         $rows = DB::table('voucher_memberships as vm')
-            ->join('loyalty_program as lp','lp.program_id','=','vm.program_id')
+            ->join('loyalty_program as lp', 'lp.program_id', '=', 'vm.program_id')
             ->whereIn('vm.voucher_id', $paginator->getCollection()->pluck('id'))
             ->when($userMembershipAmount !== null,
                 function ($query) use ($userMembershipAmount) {
-                 $query->where('lp.membership_amount','>=',$userMembershipAmount);
+                    $query->where('lp.membership_amount', '>=', $userMembershipAmount);
                 }
-                )
-            ->get(['vm.voucher_id','vm.program_id','lp.program_name','lp.membership_amount',])
+            )
+            ->get(['vm.voucher_id', 'vm.program_id', 'lp.program_name', 'lp.membership_amount'])
             ->groupBy('voucher_id');
 
         $paginator->getCollection()->transform(function ($voucher) use ($rows) {
@@ -132,6 +137,7 @@ class Vouchers extends Model
 
             return $voucher;
         });
+
         return $paginator;
     }
 
@@ -154,7 +160,7 @@ class Vouchers extends Model
     //     return $paginator;
     // }
 
-    public static function getVoucher($User, $perPage, $post = array())
+    public static function getVoucher($User, $perPage, $post = [])
     {
 
         $responsedata = Vouchers::select(
@@ -191,13 +197,12 @@ class Vouchers extends Model
             'cs.store_name as created_by_store_name',
             'stores.store_name',
             'stores.email as store_email',
-            'customer_vouchers.used_at',
-            'customer_vouchers.used_ref',
-            'customer_vouchers.status as used_status',
+            'vouchers.is_welcome',
+            // subquery instead of a join: one row per voucher however many codes were issued
+            DB::raw('(SELECT cv.status FROM customer_vouchers cv WHERE cv.voucher_id = vouchers.id LIMIT 1) as used_status'),
         )
             ->leftJoin('stores', 'stores.id', '=', 'vouchers.store_id')
             ->leftJoin('stores as cs', 'cs.id', '=', 'vouchers.created_by_store')
-            ->leftJoin('customer_vouchers', 'customer_vouchers.voucher_id', '=', 'vouchers.id')
             ->where(function ($query) use ($User) {
                 if ($User->UserType == 1) {
                     $query->where('vouchers.AgencyID', $User->id);
@@ -227,13 +232,13 @@ class Vouchers extends Model
      */
     protected static function applyListFilters($query, array $post): void
     {
-        $keyword    = trim((string) ($post['keyword'] ?? ''));
-        $createdBy  = (string) ($post['created_by'] ?? 'all');
-        $status     = (string) ($post['status'] ?? 'all');
+        $keyword = trim((string) ($post['keyword'] ?? ''));
+        $createdBy = (string) ($post['created_by'] ?? 'all');
+        $status = (string) ($post['status'] ?? 'all');
         $membership = (int) ($post['membership_id'] ?? 0);
 
         if ($keyword !== '') {
-            $like = '%' . addcslashes($keyword, '\\%_') . '%';
+            $like = '%'.addcslashes($keyword, '\\%_').'%';
             $query->where(function ($w) use ($like) {
                 $w->where('vouchers.voucher_name', 'like', $like)
                     ->orWhere('stores.store_name', 'like', $like);
@@ -260,7 +265,7 @@ class Vouchers extends Model
                 // live right now: approved, switched on and not past its end date
                 $query->where('vouchers.approval_status', 1)
                     ->where('vouchers.is_active', 1)
-                    ->where(fn($w) => $w->whereNull('vouchers.valid_to')->orWhereDate('vouchers.valid_to', '>=', today()));
+                    ->where(fn ($w) => $w->whereNull('vouchers.valid_to')->orWhereDate('vouchers.valid_to', '>=', today()));
                 break;
             case 'inactive':
                 $query->where('vouchers.approval_status', 1)->where('vouchers.is_active', 0);
@@ -279,7 +284,8 @@ class Vouchers extends Model
             });
         }
     }
-    public static function getVoucherAPI($User, $perPage, $post = array())
+
+    public static function getVoucherAPI($User, $perPage, $post = [])
     {
         $customer_id = $User->id;
         $AgencyID = ($User->UserType == 1) ? $User->id : $User->AgencyID;
@@ -317,7 +323,8 @@ class Vouchers extends Model
         )->leftJoin('stores', 'stores.id', '=', 'vouchers.store_id')
             ->where(function ($query) use ($User) {
                 $query->where('vouchers.AgencyID', $User->AgencyID)
-                    ->where('vouchers.approval_status', 1);
+                    ->where('vouchers.approval_status', 1)
+                    ->where('vouchers.is_welcome', 0); // welcome vouchers cannot be bought
             })->where(function ($query) use ($program_id) {
                 // only vouchers tied to the customer's membership (program_id 0 = no membership -> none)
                 $query->whereExists(function ($q) use ($program_id) {
@@ -376,7 +383,8 @@ class Vouchers extends Model
     //             ->paginate($perPage, ['*'], 'voucher_page', $page)
     //     );
     // }
-    public static function getActiveVouchersByStore( $storeId, $perPage, $page, $User = null, $userMembershipAmount = null) {
+    public static function getActiveVouchersByStore($storeId, $perPage, $page, $User = null, $userMembershipAmount = null)
+    {
         $now = Carbon::now();
 
         $AgencyID = $User->UserType == 1 ? $User->id : $User->AgencyID;

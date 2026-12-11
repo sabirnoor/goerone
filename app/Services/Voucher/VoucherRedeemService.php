@@ -16,12 +16,14 @@ class VoucherRedeemService
      *
      * @throws VoucherException
      */
-    public function validate(User $user, string $voucherCode, float $orderAmount, int $store_id, ?string $customerType = null): array
+    public function validate(User $user, string $voucherCode, float $orderAmount, int $store_id, ?string $customerType = null, ?float $billAmount = null): array
     {
         $AgencyID = $user->UserType == 1 ? $user->id : $user->AgencyID;
         $voucher = CustomerVoucher::with('orderItem')
+            ->select('customer_vouchers.*') // without this vouchers.id / valid_from / valid_to overwrite the code's own
             ->join('vouchers', 'customer_vouchers.voucher_id', '=', 'vouchers.id')
-            ->where('customer_vouchers.customer_id', $user->id)->where('vouchers.store_id', $store_id)
+            ->where('customer_vouchers.customer_id', $user->id)
+            ->where(fn ($q) => $q->where('vouchers.store_id', $store_id)->orWhere('vouchers.is_welcome', 1))
             ->where('customer_vouchers.AgencyID', $AgencyID)
             ->where('customer_vouchers.voucher_code', $voucherCode)
             ->first();
@@ -30,14 +32,14 @@ class VoucherRedeemService
             throw new VoucherException('Invalid voucher code.');
         }
 
-        $this->assertUsable($voucher, $user, $orderAmount, $customerType);
+        $this->assertUsable($voucher, $user, $orderAmount, $customerType, $billAmount);
 
         $discount = $this->computeDiscount($voucher, $orderAmount);
 
         return [
-            'voucher'  => $voucher,
+            'voucher' => $voucher,
             'discount' => $discount,
-            'payable'  => round(max(0, $orderAmount - $discount), 2),
+            'payable' => round(max(0, $orderAmount - $discount), 2),
         ];
     }
 
@@ -73,16 +75,16 @@ class VoucherRedeemService
             $discount = $this->computeDiscount($voucher, $orderAmount);
 
             $voucher->update([
-                'status'            => 'used',
-                'used_at'           => now(),
-                'used_ref'          => $bookingRef,
+                'status' => 'used',
+                'used_at' => now(),
+                'used_ref' => $bookingRef,
                 'used_booking_type' => $bookingType,
             ]);
 
             return [
-                'voucher'  => $voucher,
+                'voucher' => $voucher,
                 'discount' => $discount,
-                'payable'  => round(max(0, $orderAmount - $discount), 2),
+                'payable' => round(max(0, $orderAmount - $discount), 2),
             ];
         });
     }
@@ -101,9 +103,9 @@ class VoucherRedeemService
             }
 
             $voucher->update([
-                'status'            => 'active',
-                'used_at'           => null,
-                'used_ref'          => null,
+                'status' => 'active',
+                'used_at' => null,
+                'used_ref' => null,
                 'used_booking_type' => null,
             ]);
         });
@@ -111,7 +113,7 @@ class VoucherRedeemService
 
     /* ------------------------------ internals ------------------------------ */
 
-    private function assertUsable(CustomerVoucher $voucher, User $user, float $orderAmount, ?string $customerType): void
+    private function assertUsable(CustomerVoucher $voucher, User $user, float $orderAmount, ?string $customerType, ?float $billAmount = null): void
     {
         if ($voucher->customer_id !== $user->id) {
             throw new VoucherException('Invalid voucher code.');
@@ -139,7 +141,13 @@ class VoucherRedeemService
             throw new VoucherException('This voucher has expired.');
         }
 
-        $unitPrice = (float) ($voucher->orderItem?->unit_price ?? 0);
+        $minBill = (float) ($voucher->voucher?->min_purchase_value ?? 0);
+
+        if (($billAmount ?? $orderAmount) < $minBill) {
+            throw new VoucherException("Minimum bill of {$minBill} is required to use this voucher.");
+        }
+
+        $unitPrice = $voucher->faceValue();
 
         if ($orderAmount < $unitPrice) {
             throw new VoucherException("Order amount must be at least {$unitPrice} to use this voucher.");
@@ -151,9 +159,10 @@ class VoucherRedeemService
             throw new VoucherException('This voucher is not valid for your customer type.');
         }
     }
+
     private function computeDiscount(CustomerVoucher $voucher, float $orderAmount): float
     {
-        $unitPrice = (float) ($voucher->orderItem?->unit_price ?? 0);
+        $unitPrice = $voucher->faceValue();
 
         // Order must be worth at least the voucher's value to use it
         if ($orderAmount < $unitPrice) {

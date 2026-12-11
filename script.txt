@@ -926,3 +926,41 @@ AFTER `total_goerone_discount`;
 
 CREATE INDEX `idx_customer_vouchers_used_ref`
 ON `customer_vouchers` (`used_ref`);
+
+
+-- 1. Add is_welcome to vouchers
+ALTER TABLE `vouchers`
+ADD COLUMN `is_welcome` TINYINT(1) NOT NULL DEFAULT 0;
+
+
+-- 2. Add columns to customer_vouchers
+ALTER TABLE `customer_vouchers`
+ADD COLUMN `face_value` DECIMAL(12,2) NULL,
+ADD COLUMN `funded_by` TINYINT UNSIGNED NULL COMMENT '0 = GoerOne, 1 = Store',
+ADD COLUMN `issue_ref` VARCHAR(100) NULL;
+
+
+-- 3. Add unique index
+ALTER TABLE `customer_vouchers`
+ADD UNIQUE KEY `uq_cv_issue` (`customer_id`, `voucher_id`, `issue_ref`);
+
+
+-- 4. Add GoerOne-funded discount to store_settlement_items
+ALTER TABLE `store_settlement_items`
+ADD COLUMN `goerone_voucher_discount` DECIMAL(12,2) NOT NULL DEFAULT 0
+AFTER `voucher_discount`;
+
+
+-- 5. Make vouchers.store_id nullable
+ALTER TABLE `vouchers`
+MODIFY COLUMN `store_id` BIGINT UNSIGNED NULL;
+
+
+-- 6. Make customer_vouchers.voucher_order_id nullable
+ALTER TABLE `customer_vouchers`
+MODIFY COLUMN `voucher_order_id` BIGINT UNSIGNED NULL;
+
+
+-- 7. Make customer_vouchers.voucher_order_item_id nullable
+ALTER TABLE `customer_vouchers`
+MODIFY COLUMN `voucher_order_item_id` BIGINT UNSIGNED NULL;
