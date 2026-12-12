@@ -72,11 +72,30 @@ class VouchersController extends Controller
                 'comission_value' => 'nullable|numeric|min:0',
             ]);
 
-            $validator->after(function ($v) use ($request, $membershipIds, $isWelcome) {
+            // welcome vouchers: universal (every store) or limited to the selected stores
+            $isUniversal = $isWelcome && $request->boolean('is_universal', true);
+            $welcomeStoreIds = [];
+            if ($isWelcome && ! $isUniversal) {
+                $rawStores = json_decode($request->stores_id ?? '[]', true) ?: [];
+                $welcomeStoreIds = array_values(array_unique(array_filter(array_map(
+                    fn ($s) => (int) (is_array($s) ? ($s['id'] ?? 0) : $s),
+                    $rawStores
+                ))));
+            }
+
+            $validator->after(function ($v) use ($request, $membershipIds, $isWelcome, $isUniversal, $welcomeStoreIds) {
                 $errs = $v->errors();
 
-                // ONE ACTIVE WELCOME VOUCHER PER MEMBERSHIP: delete this block to allow more than one
-                if ($isWelcome && (int) $request->is_active === 1 && $membershipIds) {
+                // WELCOME VOUCHER LIMITS: one active "all stores" voucher per membership, and a store can be in only
+                // one active store-specific welcome voucher per membership. Delete this block to allow more.
+                if ($isWelcome && ! $isUniversal) {
+                    if (count($welcomeStoreIds) === 0) {
+                        $errs->add('stores_id', 'Select at least one store, or make it a universal welcome voucher');
+                    } elseif (DB::table('stores')->whereIn('id', $welcomeStoreIds)->count() !== count($welcomeStoreIds)) {
+                        $errs->add('stores_id', 'Invalid store selected');
+                    }
+                }
+                if ($isWelcome && (int) $request->is_active === 1 && $membershipIds && ! $errs->has('stores_id')) {
                     $taken = DB::table('vouchers as v')
                         ->join('voucher_memberships as vm', 'vm.voucher_id', '=', 'v.id')
                         ->join('loyalty_program as lp', 'lp.program_id', '=', 'vm.program_id')
@@ -85,12 +104,24 @@ class VouchersController extends Controller
                         ->where('v.is_active', 1)
                         ->where('v.id', '!=', (int) $request->id) // editing itself is fine
                         ->where(fn ($q) => $q->whereNull('v.valid_to')->orWhereDate('v.valid_to', '>=', today()))
-                        ->whereIn('vm.program_id', $membershipIds)
-                        ->get(['v.voucher_name', 'lp.program_name']);
+                        ->whereIn('vm.program_id', $membershipIds);
 
-                    if ($taken->isNotEmpty()) {
-                        $list = $taken->map(fn ($t) => "{$t->program_name} ({$t->voucher_name})")->implode(', ');
-                        $errs->add('memberships', "Active welcome voucher already exists for: {$list}. Deactivate it first.");
+                    if ($isUniversal) {
+                        $rows = $taken->whereNotExists(fn ($q) => $q->select(DB::raw(1))->from('voucher_stores as vs')->whereColumn('vs.voucher_id', 'v.id'))
+                            ->get(['v.voucher_name', 'lp.program_name']);
+                        $list = $rows->map(fn ($t) => "{$t->program_name} ({$t->voucher_name})")->unique()->implode(', ');
+                        $msg = "An active universal welcome voucher already exists for: {$list}. Deactivate it first.";
+                    } else {
+                        $rows = $taken->join('voucher_stores as vs', 'vs.voucher_id', '=', 'v.id')
+                            ->join('stores as s', 's.id', '=', 'vs.store_id')
+                            ->whereIn('vs.store_id', $welcomeStoreIds)
+                            ->get(['v.voucher_name', 'lp.program_name', 's.store_name']);
+                        $list = $rows->map(fn ($t) => "{$t->store_name} in {$t->program_name} ({$t->voucher_name})")->unique()->implode(', ');
+                        $msg = "An active welcome voucher already exists for: {$list}. Remove the store or deactivate that voucher first.";
+                    }
+
+                    if ($rows->isNotEmpty()) {
+                        $errs->add('memberships', $msg);
                     }
                 }
 
@@ -236,6 +267,9 @@ class VouchersController extends Controller
 
                                     $Entry = Vouchers::create($dataSet);
                                     $this->syncMemberships($Entry->id, $membershipIds);
+                                    if ($isWelcome) {
+                                        $this->syncWelcomeStores($Entry->id, $welcomeStoreIds);
+                                    }
                                 } elseif ($voucher_id > 0) {
                                     $row = Vouchers::where('id', $voucher_id)->where('AgencyID', $AgencyID)->where('store_id', $vl['id'])->where(function ($q) use ($UserSysId) {
                                         $q->where('UserSysId', $UserSysId)
@@ -283,6 +317,9 @@ class VouchersController extends Controller
 
                                         $row->update($dataSet);
                                         $this->syncMemberships($row->id, $membershipIds);
+                                        if ($isWelcome) {
+                                            $this->syncWelcomeStores($row->id, $welcomeStoreIds);
+                                        }
                                     }
                                     // if ($row) {
                                     //     // admin can't activate a pending/rejected voucher through the form; must use Approve
@@ -403,6 +440,18 @@ class VouchersController extends Controller
         } else {
 
             exit('Bad request');
+        }
+    }
+
+    /** Replace the stores a welcome voucher is limited to (none = universal) */
+    private function syncWelcomeStores($voucherId, array $storeIds): void
+    {
+        DB::table('voucher_stores')->where('voucher_id', $voucherId)->delete();
+        if ($storeIds) {
+            DB::table('voucher_stores')->insert(array_map(
+                fn ($storeId) => ['voucher_id' => $voucherId, 'store_id' => $storeId],
+                $storeIds
+            ));
         }
     }
 
@@ -534,11 +583,10 @@ class VouchersController extends Controller
                     ->select('customer_vouchers.*', 'vouchers.store_id as voucher_store_id', 'vouchers.is_welcome')
                     ->join('vouchers', 'customer_vouchers.voucher_id', '=', 'vouchers.id')
                     ->where('customer_vouchers.AgencyID', $agencyId)
-                    // this store's voucher, or a welcome voucher (any store)
-                    ->where(fn ($q) => $q->where('vouchers.store_id', $ownStoreId)->orWhere('vouchers.is_welcome', 1))
                     ->when(! $isStoreUser, fn ($q) => $q->where('customer_vouchers.customer_id', $authUser->id))
-                    ->where('customer_vouchers.voucher_code', $request->voucher_code)
-                    ->first();
+                    ->where('customer_vouchers.voucher_code', $request->voucher_code);
+                // this store's voucher, a universal welcome voucher, or a welcome voucher that lists this store
+                $voucher = Vouchers::usableAtStore($voucher, $ownStoreId)->first();
 
                 // 1. Voucher code doesn't exist for this customer
                 if (! $voucher) {

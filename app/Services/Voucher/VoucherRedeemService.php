@@ -5,6 +5,7 @@ namespace App\Services\Voucher;
 use App\Exceptions\VoucherException;
 use App\Models\CustomerVoucher;
 use App\Models\User;
+use App\Models\Vouchers;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -23,10 +24,10 @@ class VoucherRedeemService
             ->select('customer_vouchers.*') // without this vouchers.id / valid_from / valid_to overwrite the code's own
             ->join('vouchers', 'customer_vouchers.voucher_id', '=', 'vouchers.id')
             ->where('customer_vouchers.customer_id', $user->id)
-            ->where(fn ($q) => $q->where('vouchers.store_id', $store_id)->orWhere('vouchers.is_welcome', 1))
             ->where('customer_vouchers.AgencyID', $AgencyID)
-            ->where('customer_vouchers.voucher_code', $voucherCode)
-            ->first();
+            ->where('customer_vouchers.voucher_code', $voucherCode);
+        // this store's voucher, a universal welcome voucher, or a welcome voucher that lists this store
+        $voucher = Vouchers::usableAtStore($voucher, $store_id)->first();
 
         if (! $voucher) {
             throw new VoucherException('Invalid voucher code.');

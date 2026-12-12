@@ -40,7 +40,10 @@ class CustomerVoucher extends Model
 
     public function voucher()
     {
-        return $this->belongsTo(Vouchers::class, 'voucher_id')->with('store:id,store_name,address,phone');
+        return $this->belongsTo(Vouchers::class, 'voucher_id')->with([
+            'store:id,store_name,address,phone',
+            'welcomeStores' => fn ($q) => $q->select('stores.id', 'stores.store_name'),
+        ]);
     }
 
     public function orderItem()

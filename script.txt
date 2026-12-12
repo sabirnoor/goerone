@@ -964,3 +964,10 @@ MODIFY COLUMN `voucher_order_id` BIGINT UNSIGNED NULL;
 -- 7. Make customer_vouchers.voucher_order_item_id nullable
 ALTER TABLE `customer_vouchers`
 MODIFY COLUMN `voucher_order_item_id` BIGINT UNSIGNED NULL;
+
+CREATE TABLE `voucher_stores` (
+    `voucher_id` BIGINT UNSIGNED NOT NULL,
+    `store_id` BIGINT UNSIGNED NOT NULL,
+    PRIMARY KEY (`voucher_id`, `store_id`),
+    INDEX `voucher_stores_store_id_index` (`store_id`)
+);

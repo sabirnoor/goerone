@@ -63,6 +63,26 @@ class Vouchers extends Model
     /**
      * Relationships
      */
+    /** Stores a welcome voucher is limited to; empty = universal (every store) */
+    public function welcomeStores()
+    {
+        return $this->belongsToMany(Store::class, 'voucher_stores', 'voucher_id', 'store_id');
+    }
+
+    /**
+     * Limit a query that joins `vouchers` to codes usable at this store:
+     * the store's own vouchers, universal welcome vouchers, or welcome vouchers that list the store.
+     */
+    public static function usableAtStore($query, $storeId)
+    {
+        $has = fn ($s) => $s->select(DB::raw(1))->from('voucher_stores')->whereColumn('voucher_stores.voucher_id', 'vouchers.id');
+
+        return $query->where(fn ($w) => $w->where('vouchers.store_id', $storeId)
+            ->orWhere(fn ($x) => $x->where('vouchers.is_welcome', 1)
+                ->where(fn ($y) => $y->whereNotExists($has)
+                    ->orWhereExists(fn ($s) => $has($s)->where('voucher_stores.store_id', $storeId)))));
+    }
+
     public function store()
     {
         return $this->belongsTo(Store::class, 'store_id');
@@ -160,6 +180,26 @@ class Vouchers extends Model
     //     return $paginator;
     // }
 
+    /** Adds welcome_stores (id + name) to each welcome voucher; empty = universal */
+    protected static function withWelcomeStores($paginator)
+    {
+        $ids = $paginator->getCollection()->where('is_welcome', 1)->pluck('id');
+        $rows = $ids->isEmpty() ? collect() : DB::table('voucher_stores as vs')
+            ->join('stores as s', 's.id', '=', 'vs.store_id')
+            ->whereIn('vs.voucher_id', $ids)
+            ->get(['vs.voucher_id', 's.id', 's.store_name'])
+            ->groupBy('voucher_id');
+
+        $paginator->getCollection()->transform(function ($v) use ($rows) {
+            $v->welcome_stores = $rows->get($v->id, collect())
+                ->map(fn ($r) => ['id' => (int) $r->id, 'store_name' => $r->store_name])->values();
+
+            return $v;
+        });
+
+        return $paginator;
+    }
+
     public static function getVoucher($User, $perPage, $post = [])
     {
 
@@ -220,7 +260,7 @@ class Vouchers extends Model
             ->orderBy('vouchers.id', 'DESC')
             ->paginate($perPage);
 
-        return self::withMemberships($responsedata);
+        return self::withWelcomeStores(self::withMemberships($responsedata));
     }
 
     /**
