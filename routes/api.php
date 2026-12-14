@@ -2,24 +2,24 @@
 
 use App\Http\Controllers\API\AuthController;
 use App\Http\Controllers\API\EarningController;
-use App\Http\Controllers\LegalPolicyController;
 use App\Http\Controllers\API\LoyaltyController;
 use App\Http\Controllers\API\MembershipController;
 use App\Http\Controllers\API\NotificationMasterController;
 use App\Http\Controllers\API\ProductController;
 use App\Http\Controllers\API\ScratchCardController;
+use App\Http\Controllers\API\StaffController;
 use App\Http\Controllers\API\StoreController;
 use App\Http\Controllers\API\StoreOnboardingController;
-use App\Http\Controllers\API\StaffController;
 use App\Http\Controllers\API\StoreRegistrationController;
+use App\Http\Controllers\API\StoreStaffController;
 use App\Http\Controllers\API\SupportConfigController;
 use App\Http\Controllers\API\SupportTicketController;
 use App\Http\Controllers\API\VendorMasterController;
-use App\Http\Controllers\VoucherCartController;
 use App\Http\Controllers\API\VouchersController;
 use App\Http\Controllers\Auth\GoerOneAuthController;
 use App\Http\Controllers\Auth\StoreAuthController;
 use App\Http\Controllers\DashboardController;
+use App\Http\Controllers\LegalPolicyController;
 use App\Http\Controllers\MessageController;
 use App\Http\Controllers\PanController;
 use App\Http\Controllers\Payment\IndexController;
@@ -27,10 +27,12 @@ use App\Http\Controllers\Payment\ScanPayController;
 use App\Http\Controllers\PerformanceReportController;
 use App\Http\Controllers\ReportController;
 use App\Http\Controllers\StoreSettlementController;
+use App\Http\Controllers\VoucherCartController;
 use App\Http\Controllers\VoucherCheckoutController;
-use App\Http\Controllers\WebhookController;
 use App\Http\Controllers\WalletController;
+use App\Http\Controllers\WebhookController;
 use App\Http\Middleware\EnsureStoreApproved;
+use App\Http\Middleware\StoreStaffAccess;
 use App\Models\Service;
 use App\Models\StorePayment;
 use Illuminate\Http\Request;
@@ -41,8 +43,7 @@ Route::get('/usertype', function (Request $request) {
     return print_r(UserType());
 });
 
-
-Route::prefix("webhook")->group(function () {
+Route::prefix('webhook')->group(function () {
     Route::match(['get', 'post'], '/secureservereasebuzz', [WebhookController::class, 'secureservereasebuzz']);
 });
 
@@ -51,10 +52,10 @@ Route::prefix("webhook")->group(function () {
 // });
 // EnsureStoreApproved: a Store token that is draft / pending / rejected gets a 403 on everything in this group.
 // Admin / staff / customer tokens (User model) pass straight through.
-Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function () {
+Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess::class])->group(function () {
     Route::post('logout', [AuthController::class, 'logout']);
 
-    Route::prefix("customer")->group(function () {
+    Route::prefix('customer')->group(function () {
         Route::post('create', [AuthController::class, 'createcustomer']);
         Route::post('fetch', [AuthController::class, 'fetchcustomer']);
         Route::post('importcustomer', [AuthController::class, 'importcustomer']);
@@ -62,7 +63,7 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
         Route::post('devices-verify', [AuthController::class, 'devicesVerify']);
     });
 
-    Route::prefix("store")->group(function () {
+    Route::prefix('store')->group(function () {
         Route::post('create', [StoreController::class, 'createStore']);
         Route::post('fetch', [StoreController::class, 'fetchStore']);
         Route::post('remove-image/{imageId}', [StoreController::class, 'removeStoreImage']);
@@ -78,7 +79,7 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
         Route::post('/status', [StaffController::class, 'setStatus']);
     });
 
-    Route::prefix("loyalty")->group(function () {
+    Route::prefix('loyalty')->group(function () {
         Route::post('program', [LoyaltyController::class, 'getLoyaltyProgram']);
         Route::post('loyalty_card', [LoyaltyController::class, 'loyaltyCard']);
         Route::post('loyalty_card_unassign', [LoyaltyController::class, 'loyaltyCardUnAssign']);
@@ -117,8 +118,7 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
         Route::post('/membership-invites/{id}/review', [MembershipController::class, 'reviewInvite']);
     });
 
-
-    Route::prefix("voucher")->group(function () {
+    Route::prefix('voucher')->group(function () {
         Route::any('/', [VouchersController::class, 'index']);
         Route::any('/add', [VouchersController::class, 'addnew']);
         Route::any('/voucher-list', [VouchersController::class, 'voucherList']);
@@ -142,7 +142,7 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
         Route::post('/approvals', [VouchersController::class, 'approvalList']);
     });
 
-    Route::prefix("products")->group(function () {
+    Route::prefix('products')->group(function () {
         Route::any('/fetch', [ProductController::class, 'fetchproducts'])->name('products.fetch');
         Route::post('/create', [ProductController::class, 'createproducts'])->name('products.create');
         Route::post('/deleteproducts/{id}', [ProductController::class, 'deleteproducts'])->name('products.deleteproducts');
@@ -160,13 +160,13 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
         Route::post('/orders_status_log/{order_id}', [ProductController::class, 'ordersStatusLog'])->name('products.orders_status_log');
     });
 
-    Route::post('/reward/scratch-cards',             [ScratchCardController::class, 'index']);
-    Route::post('/reward/scratch-cards/count',          [ScratchCardController::class, 'count']);
-    Route::post('/reward/scratch-cards/{id}',           [ScratchCardController::class, 'show'])->whereNumber('id');
-    Route::post('/reward/scratch-cards/{id}/scratch',   [ScratchCardController::class, 'scratch'])->whereNumber('id');
+    Route::post('/reward/scratch-cards', [ScratchCardController::class, 'index']);
+    Route::post('/reward/scratch-cards/count', [ScratchCardController::class, 'count']);
+    Route::post('/reward/scratch-cards/{id}', [ScratchCardController::class, 'show'])->whereNumber('id');
+    Route::post('/reward/scratch-cards/{id}/scratch', [ScratchCardController::class, 'scratch'])->whereNumber('id');
 
-    Route::prefix("tickets")->group(function () {
-        Route::post('/services', fn() => Service::where('status', 1)->get());
+    Route::prefix('tickets')->group(function () {
+        Route::post('/services', fn () => Service::where('status', 1)->get());
     });
 
     Route::prefix('sms')->group(function () {
@@ -180,39 +180,48 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
 
     Route::prefix('report')->group(function () {
         // Paid members by tier
-        Route::post('paid-members-tier',               [ReportController::class, 'paidMembersByTier']);
-        Route::post('paid-members-tier/members',       [ReportController::class, 'paidMembersList']);
-        Route::post('paid-members-tier/export',        [ReportController::class, 'paidMembersExport']);
+        Route::post('paid-members-tier', [ReportController::class, 'paidMembersByTier']);
+        Route::post('paid-members-tier/members', [ReportController::class, 'paidMembersList']);
+        Route::post('paid-members-tier/export', [ReportController::class, 'paidMembersExport']);
 
         // Registered members (users.GoerOne = 1)
-        Route::post('registered-members',              [ReportController::class, 'registeredMembers']);
-        Route::post('registered-members/export',       [ReportController::class, 'registeredMembersExport']);
+        Route::post('registered-members', [ReportController::class, 'registeredMembers']);
+        Route::post('registered-members/export', [ReportController::class, 'registeredMembersExport']);
         // Performance reports (redemption based)
-        Route::post('activation',                      [PerformanceReportController::class, 'activation']);
-        Route::post('activation/members',              [PerformanceReportController::class, 'activationMembersList']);
-        Route::post('activation/export',               [PerformanceReportController::class, 'activationExport']);
+        Route::post('activation', [PerformanceReportController::class, 'activation']);
+        Route::post('activation/members', [PerformanceReportController::class, 'activationMembersList']);
+        Route::post('activation/export', [PerformanceReportController::class, 'activationExport']);
 
-        Route::post('active-transactors',              [PerformanceReportController::class, 'activeTransactors']);
-        Route::post('active-transactors/members',      [PerformanceReportController::class, 'transactorsList']);
-        Route::post('active-transactors/export',       [PerformanceReportController::class, 'transactorsExport']);
+        Route::post('active-transactors', [PerformanceReportController::class, 'activeTransactors']);
+        Route::post('active-transactors/members', [PerformanceReportController::class, 'transactorsList']);
+        Route::post('active-transactors/export', [PerformanceReportController::class, 'transactorsExport']);
 
-        Route::post('commission',                      [PerformanceReportController::class, 'commission']);
-        Route::post('commission/ledger',               [PerformanceReportController::class, 'commissionLedger']);
-        Route::post('commission/export',               [PerformanceReportController::class, 'commissionExport']);
+        Route::post('commission', [PerformanceReportController::class, 'commission']);
+        Route::post('commission/ledger', [PerformanceReportController::class, 'commissionLedger']);
+        Route::post('commission/export', [PerformanceReportController::class, 'commissionExport']);
     });
 
     Route::post('/legal/policy', [LegalPolicyController::class, 'fetch']);
     Route::post('/legal/save', [LegalPolicyController::class, 'save']);
 
-    Route::post('store-settlements/my-list',      [StoreSettlementController::class, 'storeIndex']); // NEW
-    Route::post('store-settlements/my-due',       [StoreSettlementController::class, 'storeDueTransactions']);
+    Route::post('store-settlements/my-list', [StoreSettlementController::class, 'storeIndex']); // NEW
+    Route::post('store-settlements/my-due', [StoreSettlementController::class, 'storeDueTransactions']);
     Route::post('store-settlements/my-show/{id}', [StoreSettlementController::class, 'storeShow'])->whereNumber('id');
 
+    Route::prefix('store-staff')->group(function () {
+        Route::post('/', [StoreStaffController::class, 'index']);        // admin
+        Route::post('/save', [StoreStaffController::class, 'save']);     // admin
+        Route::post('/status', [StoreStaffController::class, 'setStatus']); // admin
+        Route::post('/logs', [StoreStaffController::class, 'logs']);     // admin
+        Route::post('/me', [StoreStaffController::class, 'me']);         // admin + staff
+        Route::post('/payments', [StoreStaffController::class, 'payments']); // staff dashboard feed
+    });
+
     Route::prefix('notifications')->group(function () {
-    Route::post('/', [NotificationMasterController::class, 'index']);
-    Route::get('/unread-count', [NotificationMasterController::class, 'unreadCount']);
-    Route::post('/read-all', [NotificationMasterController::class, 'markAllRead']);
-    Route::post('/{id}/read', [NotificationMasterController::class, 'markRead'])->whereNumber('id');
+        Route::post('/', [NotificationMasterController::class, 'index']);
+        Route::get('/unread-count', [NotificationMasterController::class, 'unreadCount']);
+        Route::post('/read-all', [NotificationMasterController::class, 'markAllRead']);
+        Route::post('/{id}/read', [NotificationMasterController::class, 'markRead'])->whereNumber('id');
     });
 
     // admin-only configuration (UserType 1 enforced inside the controller)
@@ -250,9 +259,6 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
     });
 
 });
-Route::any('/store/login', [StoreAuthController::class, 'login']);
-Route::any('/verify-otp-store', [StoreAuthController::class, 'verifyOtpStore']);
-Route::post('/store/start-registration', [StoreAuthController::class, 'startRegistration'])->middleware('throttle:10,1');
 
 // Store onboarding (draft -> pending). Store token, deliberately NOT behind EnsureStoreApproved.
 Route::middleware('auth:sanctum')->prefix('store/onboarding')->group(function () {
@@ -290,6 +296,10 @@ Route::middleware('auth:store')->group(function () {
 
 Route::middleware('apiKey')->group(function () {
 
+    Route::any('/store/login', [StoreAuthController::class, 'login']);
+    Route::any('/verify-otp-store', [StoreAuthController::class, 'verifyOtpStore']);
+    Route::post('/store/start-registration', [StoreAuthController::class, 'startRegistration'])->middleware('throttle:10,1');
+
     Route::get('/legal/public/{type}', [LegalPolicyController::class, 'publicShow']);
 
     Route::prefix('sms')->group(function () {
@@ -297,7 +307,7 @@ Route::middleware('apiKey')->group(function () {
         Route::post('/verifyotp', [MessageController::class, 'verifyOtp']);
     });
 
-    Route::prefix("payment")->group(function () {
+    Route::prefix('payment')->group(function () {
         Route::any('/scan-qrcode', [ScanPayController::class, 'scanQrcode'])->name('scan-qrcode');
         Route::any('/scan-pay', [ScanPayController::class, 'scanPay'])->name('scan-pay');
         Route::any('/payment-history', [ScanPayController::class, 'getPaymentHistory'])->name('payment-history');
@@ -331,19 +341,20 @@ Route::middleware('apiKey')->group(function () {
 
     Route::get('/store-pay/status/{ref}', function ($ref) {
         $p = StorePayment::where('reference', $ref)->firstOrFail();
+
         return ['status' => $p->status, 'paid_at' => $p->paid_at];
     });
 
     Route::prefix('store-settlements')->group(function () {
         // fixed paths FIRST, so they can never be read as an {id}
-        Route::post('/list',      [StoreSettlementController::class, 'index']);
-        Route::post('/summary',   [StoreSettlementController::class, 'summary']);
-        Route::post('/due',       [StoreSettlementController::class, 'dueTransactions']);
-        Route::post('/generate',  [StoreSettlementController::class, 'generate']);
+        Route::post('/list', [StoreSettlementController::class, 'index']);
+        Route::post('/summary', [StoreSettlementController::class, 'summary']);
+        Route::post('/due', [StoreSettlementController::class, 'dueTransactions']);
+        Route::post('/generate', [StoreSettlementController::class, 'generate']);
         Route::post('/bulk-paid', [StoreSettlementController::class, 'bulkPaid']);
         // id routes after, numeric only
-        Route::post('/show/{id}',            [StoreSettlementController::class, 'show'])->whereNumber('id');
-        Route::post('/{id}/mark-paid',       [StoreSettlementController::class, 'markPaid'])->whereNumber('id');
+        Route::post('/show/{id}', [StoreSettlementController::class, 'show'])->whereNumber('id');
+        Route::post('/{id}/mark-paid', [StoreSettlementController::class, 'markPaid'])->whereNumber('id');
         Route::post('/{id}/partial-payment', [StoreSettlementController::class, 'partialPayment'])->whereNumber('id');
     });
 
@@ -352,4 +363,6 @@ Route::middleware('apiKey')->group(function () {
 Route::post('/country', [DashboardController::class, 'country'])->name('country');
 Route::post('/states', [DashboardController::class, 'states'])->name('states');
 Route::post('/cities', [DashboardController::class, 'cities'])->name('cities');
-Route::get('/user', function (Request $request) {return $request->user();})->middleware('auth:sanctum');
+Route::get('/user', function (Request $request) {
+    return $request->user();
+})->middleware('auth:sanctum');

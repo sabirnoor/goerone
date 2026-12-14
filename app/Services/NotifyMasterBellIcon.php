@@ -3,8 +3,10 @@
 namespace App\Services;
 
 use App\Models\NotificationMaster;
+use App\Models\StoreStaff;
 use App\Models\User;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -15,9 +17,12 @@ use Illuminate\Support\Facades\Log;
  */
 class NotifyMasterBellIcon
 {
-    public const STORE    = 'store';
-    public const ADMIN    = 'admin';
-    public const STAFF    = 'staff';
+    public const STORE = 'store';
+
+    public const ADMIN = 'admin';
+
+    public const STAFF = 'staff';
+
     public const CUSTOMER = 'customer';
 
     /**
@@ -28,7 +33,7 @@ class NotifyMasterBellIcon
      */
     public static function recipientFor($user): array
     {
-        if (!isset($user->UserType)) {
+        if (! isset($user->UserType)) {
             return [self::STORE, (int) $user->id, (int) $user->AgencyID];
         }
 
@@ -57,8 +62,9 @@ class NotifyMasterBellIcon
     ): ?NotificationMaster {
         try {
             $definition = config("notification_master.types.$type");
-            if (!$definition) {
+            if (! $definition) {
                 Log::warning("NotifyMasterBellIcon: unknown notification type [$type]");
+
                 return null;
             }
 
@@ -66,24 +72,26 @@ class NotifyMasterBellIcon
                 ?? (isset($definition['action_url']) ? $this->render($definition['action_url'], $payload) : null);
 
             return NotificationMaster::create([
-                'AgencyID'       => $agencyId,
+                'AgencyID' => $agencyId,
                 'recipient_type' => $recipientType,
-                'recipient_id'   => $recipientId,
-                'type'           => $type,
-                'title'          => $this->render($definition['title'], $payload),
-                'message'        => $this->render($definition['message'], $payload),
-                'data'           => $payload,
-                'action_url'     => $actionUrl,
-                'dedupe_key'     => $dedupeKey,
+                'recipient_id' => $recipientId,
+                'type' => $type,
+                'title' => $this->render($definition['title'], $payload),
+                'message' => $this->render($definition['message'], $payload),
+                'data' => $payload,
+                'action_url' => $actionUrl,
+                'dedupe_key' => $dedupeKey,
             ]);
         } catch (QueryException $e) {
             // 23000 = duplicate dedupe_key: the notification already exists, which is fine
             if ((string) $e->getCode() !== '23000') {
-                Log::error('NotifyMasterBellIcon: insert failed - ' . $e->getMessage());
+                Log::error('NotifyMasterBellIcon: insert failed - '.$e->getMessage());
             }
+
             return null;
         } catch (\Throwable $e) {
-            Log::error('NotifyMasterBellIcon: ' . $e->getMessage());
+            Log::error('NotifyMasterBellIcon: '.$e->getMessage());
+
             return null;
         }
     }
@@ -118,36 +126,77 @@ class NotifyMasterBellIcon
                     $count++;
                 }
             }
+
             return $count;
         } catch (\Throwable $e) {
-            Log::error('NotifyMasterBellIcon::sendToRole - ' . $e->getMessage());
+            Log::error('NotifyMasterBellIcon::sendToRole - '.$e->getMessage());
+
             return 0;
         }
     }
 
     // ---------------------------------------------------------------- bell feed (scoped to the caller)
+    //
+    // $staff is the store staff member behind a store token (or null for the store admin / everyone else).
+    // Staff see the store's notifications but keep their OWN read state in store_staff_notification_reads.
 
-    public function list($user, int $perPage = 20, bool $unreadOnly = false)
+    public function list($user, int $perPage = 20, bool $unreadOnly = false, ?StoreStaff $staff = null)
     {
-        $query = $this->feed($user)->orderByDesc('id');
+        $query = $this->feed($user, $staff)->orderByDesc('id');
         if ($unreadOnly) {
-            $query->whereNull('read_at');
+            $this->onlyUnread($query, $user, $staff);
         }
-        return $query->paginate($perPage);
+        $page = $query->paginate($perPage);
+
+        if ($staff) {
+            $reads = DB::table('store_staff_notification_reads')
+                ->where('staff_id', $staff->id)
+                ->whereIn('notification_id', $page->getCollection()->pluck('id'))
+                ->pluck('read_at', 'notification_id');
+
+            $page->getCollection()->transform(function ($n) use ($reads) {
+                $n->setAttribute('read_at', $reads[$n->id] ?? null); // the admin's read_at must not leak to staff
+
+                return $n;
+            });
+        }
+
+        return $page;
     }
 
-    public function unreadCount($user): int
+    public function unreadCount($user, ?StoreStaff $staff = null): int
     {
-        return $this->feed($user)->whereNull('read_at')->count();
+        return $this->onlyUnread($this->feed($user, $staff), $user, $staff)->count();
     }
 
-    public function markRead($user, int $id): int
+    public function markRead($user, int $id, ?StoreStaff $staff = null): int
     {
+        if ($staff) {
+            // must be a notification this staff member can actually see
+            if (! $this->feed($user, $staff)->where('id', $id)->exists()) {
+                return 0;
+            }
+
+            return DB::table('store_staff_notification_reads')->insertOrIgnore([
+                'staff_id' => $staff->id, 'notification_id' => $id, 'read_at' => now(),
+            ]);
+        }
+
         return $this->feed($user)->where('id', $id)->whereNull('read_at')->update(['read_at' => now()]);
     }
 
-    public function markAllRead($user): int
+    public function markAllRead($user, ?StoreStaff $staff = null): int
     {
+        if ($staff) {
+            $ids = $this->onlyUnread($this->feed($user, $staff), $user, $staff)->pluck('id');
+            $rows = $ids->map(fn ($id) => ['staff_id' => $staff->id, 'notification_id' => $id, 'read_at' => now()])->all();
+            foreach (array_chunk($rows, 500) as $chunk) {
+                DB::table('store_staff_notification_reads')->insertOrIgnore($chunk);
+            }
+
+            return count($rows);
+        }
+
         return $this->feed($user)->whereNull('read_at')->update(['read_at' => now()]);
     }
 
@@ -156,18 +205,51 @@ class NotifyMasterBellIcon
     {
         $days = (int) config('notification_master.retention_days', 90);
 
-        return NotificationMaster::whereNotNull('read_at')
+        $deleted = NotificationMaster::whereNotNull('read_at')
             ->where('read_at', '<', now()->subDays($days))
             ->delete();
+
+        // drop staff read-marks whose notification no longer exists
+        DB::table('store_staff_notification_reads')
+            ->whereNotIn('notification_id', NotificationMaster::select('id'))
+            ->delete();
+
+        return $deleted;
     }
 
     // ---------------------------------------------------------------- internals
 
-    private function feed($user)
+    private function feed($user, ?StoreStaff $staff = null)
     {
         [$type, $id] = self::recipientFor($user);
 
-        return NotificationMaster::where('recipient_type', $type)->where('recipient_id', $id);
+        $query = NotificationMaster::where('recipient_type', $type)->where('recipient_id', $id);
+
+        if ($staff) {
+            // only what happened since this person joined, and no support tickets without the support permission
+            $query->where('created_at', '>=', $staff->created_at);
+            if (! $staff->hasPermission('support')) {
+                $query->where('type', 'not like', 'support\\_%');
+            }
+        }
+
+        return $query;
+    }
+
+    private function onlyUnread($query, $user, ?StoreStaff $staff)
+    {
+        if (! $staff) {
+            return $query->whereNull('read_at');
+        }
+
+        $table = (new NotificationMaster)->getTable();
+
+        return $query->whereNotExists(function ($q) use ($staff, $table) {
+            $q->select(DB::raw(1))
+                ->from('store_staff_notification_reads as r')
+                ->whereColumn('r.notification_id', $table.'.id')
+                ->where('r.staff_id', $staff->id);
+        });
     }
 
     private function render(string $template, array $payload): string
@@ -179,7 +261,7 @@ class NotifyMasterBellIcon
             if (is_array($value) || is_object($value)) {
                 continue;
             }
-            $pairs['{' . $key . '}'] = (in_array($key, $moneyKeys, true) && is_numeric($value))
+            $pairs['{'.$key.'}'] = (in_array($key, $moneyKeys, true) && is_numeric($value))
                 ? number_format((float) $value, 2)
                 : (string) $value;
         }

@@ -971,3 +971,53 @@ CREATE TABLE `voucher_stores` (
     PRIMARY KEY (`voucher_id`, `store_id`),
     INDEX `voucher_stores_store_id_index` (`store_id`)
 );
+
+CREATE TABLE `store_staff` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `store_id` BIGINT UNSIGNED NOT NULL,
+    `name` VARCHAR(120) NOT NULL,
+    `mobile` VARCHAR(15) NOT NULL,
+    `email` VARCHAR(255) NULL,
+    `password` VARCHAR(255) NULL,
+    `permissions` JSON NOT NULL,
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `last_login_at` TIMESTAMP NULL DEFAULT NULL,
+    `created_by` BIGINT UNSIGNED NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `store_staff_agency_mobile_unique` (`AgencyID`, `mobile`),
+    UNIQUE KEY `store_staff_agency_email_unique` (`AgencyID`, `email`),
+    KEY `store_staff_agencyid_index` (`AgencyID`),
+    KEY `store_staff_store_id_index` (`store_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `store_staff_activity_logs` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `AgencyID` BIGINT UNSIGNED NOT NULL,
+    `store_id` BIGINT UNSIGNED NOT NULL,
+    `staff_id` BIGINT UNSIGNED NULL,
+    `actor` VARCHAR(10) NOT NULL DEFAULT 'staff',
+    `action` VARCHAR(60) NOT NULL,
+    `description` VARCHAR(255) NULL,
+    `meta` JSON NULL,
+    `ip` VARCHAR(45) NULL,
+    `user_agent` VARCHAR(255) NULL,
+    `created_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (`id`),
+    KEY `store_staff_activity_logs_agencyid_index` (`AgencyID`),
+    KEY `store_staff_activity_logs_store_id_created_at_index` (`store_id`, `created_at`),
+    KEY `store_staff_activity_logs_staff_id_created_at_index` (`staff_id`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE `store_staff_notification_reads` (
+    `staff_id` BIGINT UNSIGNED NOT NULL,
+    `notification_id` BIGINT UNSIGNED NOT NULL,
+    `read_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    PRIMARY KEY (`staff_id`, `notification_id`),
+    KEY `store_staff_notification_reads_notification_id_index` (`notification_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

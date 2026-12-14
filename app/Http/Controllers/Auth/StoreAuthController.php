@@ -2,29 +2,34 @@
 
 namespace App\Http\Controllers\Auth;
 
+use App\Http\Controllers\Auth\Concerns\HandlesStoreStaffLogin;
 use App\Http\Controllers\Controller;
 use App\Models\LoyaltyUserCard;
 use App\Models\Store;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Validation\ValidationException;
-use Illuminate\Support\Facades\Validator;
 use App\Models\User;
+use App\Services\EmailService;
+use App\Services\OtpService;
+use App\Services\OzilConnectOtpService;
+use App\Services\TwilioService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
-use App\Services\OtpService;
-use App\Services\EmailService;
-use App\Services\TwilioService;
-use App\Services\OzilConnectOtpService;
 
 class StoreAuthController extends Controller
 {
     protected $otpService;
+
     protected $emailService;
+
     protected $twilio;
+
     protected $ozilOtp;
+
+    use HandlesStoreStaffLogin;
 
     public function __construct(
         OtpService $otpService,
@@ -58,7 +63,7 @@ class StoreAuthController extends Controller
             'email' => 'required|string|email|max:255|unique:stores',
             'password' => 'required|string|min:8|confirmed',
             'address' => 'nullable|string',
-            'phone' => 'nullable|string'
+            'phone' => 'nullable|string',
         ]);
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
@@ -70,6 +75,7 @@ class StoreAuthController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -89,6 +95,7 @@ class StoreAuthController extends Controller
         ]);
 
         $token = $store->createToken('store-token')->plainTextToken;
+
         return response()->json([
             'status' => [
                 'success' => true,
@@ -114,14 +121,14 @@ class StoreAuthController extends Controller
         $token = trim((string) $request->bearerToken());
 
         if (
-            !$token ||
-            !$user = User::where('api_token', hash('sha256', $token))->first()
+            ! $token ||
+            ! $user = User::where('api_token', hash('sha256', $token))->first()
         ) {
             return response()->json([
                 'status' => false,
                 'message' => 'Unauthenticated',
                 'httpStatus' => 401,
-                'details' => 'Access denied: Invalid or unauthorized API key'
+                'details' => 'Access denied: Invalid or unauthorized API key',
             ], 401);
         }
 
@@ -163,7 +170,7 @@ class StoreAuthController extends Controller
 
             // Only an approved store that admin switched off is blocked.
             // draft / pending / rejected stores must still log in to continue or view onboarding.
-            if ($store && $store->isApproved() && !$store->is_active) {
+            if ($store && $store->isApproved() && ! $store->is_active) {
                 return response()->json([
                     'status' => [
                         'success' => false,
@@ -210,9 +217,16 @@ class StoreAuthController extends Controller
             //         $ipAddress
             //     );
             // }
+            $staffUser = null;
+            // staff mobile (no store owns this number): don't send an OTP to a disabled staff member
+            if (! $store && ($staffUser = $this->findStaffByMobile((int) $AgencyID, $request->phone))) {
+                if ($blocked = $this->staffBlockedResponse($staffUser)) {
+                    return $blocked;
+                }
+            }
 
             $otpRequest = $this->ozilOtp->generate($request->phone);
-            if (!$otpRequest['success']) {
+            if (! $otpRequest['success']) {
                 return response()->json([
                     'status' => ['success' => false, 'httpStatus' => 502],
                     'message' => $otpRequest['message'],
@@ -226,7 +240,7 @@ class StoreAuthController extends Controller
                 ],
                 // 'request_id' => $otpRequest->id,
                 'request_id' => $otpRequest['request_id'],
-                'store_exists' => (bool) $store,
+                'store_exists' => (bool) $store || ! empty($staffUser),
                 'message' => 'OTP generated successfully',
             ]);
         }
@@ -293,11 +307,17 @@ class StoreAuthController extends Controller
             }
         }
 
+        // Store staff (email + password). Returns null when the email is not a staff email.
+        if ($IsAdmin == 0) {
+            if ($staffResponse = $this->staffEmailLogin($request, (int) $AgencyID)) {
+                return $staffResponse;
+            }
+        }
         // Existing store email/password login
         $store = Store::where('email', $request->email)->first();
 
         if (
-            (!$store || !Hash::check($request->password, $store->password))
+            (! $store || ! Hash::check($request->password, $store->password))
             && $IsAdmin == 0
         ) {
             return response()->json([
@@ -309,7 +329,7 @@ class StoreAuthController extends Controller
             ]);
         }
 
-        if (!$store || $store->AgencyID != $user->id) {
+        if (! $store || $store->AgencyID != $user->id) {
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -321,7 +341,7 @@ class StoreAuthController extends Controller
 
         // Inactive stores cannot login on their own
         // Admin login as store is allowed
-        if ($IsAdmin == 0 && !$store->is_active) {
+        if ($IsAdmin == 0 && ! $store->is_active) {
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -357,7 +377,6 @@ class StoreAuthController extends Controller
         ]);
     }
 
-
     public function verifyOtpStore(Request $request)
     {
         $request->validate([
@@ -370,7 +389,7 @@ class StoreAuthController extends Controller
         $user = User::where('api_token', hash('sha256', $token))
             ->first();
 
-        if (!$token || !$user) {
+        if (! $token || ! $user) {
             return response()->json([
                 'status' => false,
                 'message' => 'Unauthenticated',
@@ -388,8 +407,8 @@ class StoreAuthController extends Controller
         // );
 
         $verified = $this->ozilOtp->verify($request->phone, $request->otp);
-        
-        if (!$verified) {
+
+        if (! $verified) {
             return response()->json([
                 'status' => false,
                 'message' => 'Invalid OTP or phone number',
@@ -400,11 +419,16 @@ class StoreAuthController extends Controller
             ->where('phone', $request->phone)
             ->first();
 
+        // not a store owner's number - is it a staff member's?
+        if (! $store && ($staffUser = $this->findStaffByMobile((int) $AgencyID, $request->phone))) {
+            return $this->staffLoginResponse($staffUser, 'OTP verified successfully. Logged In Successfully', $request);
+        }
+
         // phone verified, but store does not exist -> hand back a short-lived registration token.
         // startRegistration() needs it, so nobody can register a phone they have not verified.
-        if (!$store) {
+        if (! $store) {
             $registrationToken = Str::random(48);
-            Cache::put('store_reg:' . $registrationToken, [
+            Cache::put('store_reg:'.$registrationToken, [
                 'phone' => $request->phone,
                 'agency_id' => $AgencyID,
             ], now()->addMinutes(30));
@@ -424,14 +448,14 @@ class StoreAuthController extends Controller
         }
 
         // Only an approved store that admin switched off is blocked.
-        if ($store->isApproved() && !$store->is_active) {
+        if ($store->isApproved() && ! $store->is_active) {
             return response()->json([
                 'status' => false,
                 'message' => 'This store is inactive. Please contact support.',
             ], 403);
         }
 
-        if (!$store->phone_verified_at) {
+        if (! $store->phone_verified_at) {
             Store::where('id', $store->id)->update(['phone_verified_at' => now()]);
             $store->phone_verified_at = now();
         }
@@ -452,13 +476,13 @@ class StoreAuthController extends Controller
 
         $token = trim((string) $request->bearerToken());
         $user = $token ? User::where('api_token', hash('sha256', $token))->first() : null;
-        if (!$user) {
+        if (! $user) {
             return response()->json(['status' => false, 'message' => 'Unauthenticated'], 401);
         }
         $AgencyID = ($user->UserType == 1) ? $user->id : $user->AgencyID;
 
-        $payload = Cache::get('store_reg:' . $request->registration_token);
-        if (!$payload || (int) $payload['agency_id'] !== (int) $AgencyID) {
+        $payload = Cache::get('store_reg:'.$request->registration_token);
+        if (! $payload || (int) $payload['agency_id'] !== (int) $AgencyID) {
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -473,7 +497,7 @@ class StoreAuthController extends Controller
         // Idempotent: a double tap, or a race, returns the same store instead of a duplicate.
         $store = Store::where('AgencyID', $AgencyID)->where('phone', $phone)->first();
 
-        if (!$store) {
+        if (! $store) {
             // Mirrors the defaults createStore() writes so NOT NULL columns are satisfied.
             $id = Store::insertGetId([
                 'AgencyID' => $AgencyID,
@@ -524,7 +548,7 @@ class StoreAuthController extends Controller
             ]);
         }
 
-        Cache::forget('store_reg:' . $request->registration_token);
+        Cache::forget('store_reg:'.$request->registration_token);
 
         return $this->storeLoginResponse($store, 'Registration started');
     }

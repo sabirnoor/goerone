@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
+use App\Models\StoreStaff;
 use App\Services\NotifyMasterBellIcon;
 use Illuminate\Http\Request;
 
@@ -23,16 +24,16 @@ class NotificationMasterController extends Controller
     public function index(Request $request)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return $this->respond(false, 'Unauthenticated.', [], 401);
         }
 
         $perPage = min(max((int) $request->input('per_page', 20), 1), 50);
-        $page = $this->notifier->list($user, $perPage, $request->boolean('unread_only'));
+        $page = $this->notifier->list($user, $perPage, $request->boolean('unread_only'), $this->staff($request));
 
         return $this->respond(true, 'Success', [
-            'data'         => $page,
-            'unread_count' => $this->notifier->unreadCount($user),
+            'data' => $page,
+            'unread_count' => $this->notifier->unreadCount($user, $this->staff($request)),
         ]);
     }
 
@@ -40,12 +41,12 @@ class NotificationMasterController extends Controller
     public function unreadCount(Request $request)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return $this->respond(false, 'Unauthenticated.', [], 401);
         }
 
         return $this->respond(true, 'Success', [
-            'unread_count' => $this->notifier->unreadCount($user),
+            'unread_count' => $this->notifier->unreadCount($user, $this->staff($request)),
         ]);
     }
 
@@ -53,14 +54,14 @@ class NotificationMasterController extends Controller
     public function markRead(Request $request, $id)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return $this->respond(false, 'Unauthenticated.', [], 401);
         }
 
-        $changed = $this->notifier->markRead($user, (int) $id);
+        $changed = $this->notifier->markRead($user, (int) $id, $this->staff($request));
 
         return $this->respond(true, $changed ? 'Marked as read.' : 'Already read.', [
-            'unread_count' => $this->notifier->unreadCount($user),
+            'unread_count' => $this->notifier->unreadCount($user, $this->staff($request)),
         ]);
     }
 
@@ -68,21 +69,27 @@ class NotificationMasterController extends Controller
     public function markAllRead(Request $request)
     {
         $user = $request->user();
-        if (!$user) {
+        if (! $user) {
             return $this->respond(false, 'Unauthenticated.', [], 401);
         }
 
-        $this->notifier->markAllRead($user);
+        $this->notifier->markAllRead($user, $this->staff($request));
 
         return $this->respond(true, 'All notifications marked as read.', [
             'unread_count' => 0,
         ]);
     }
 
+    /** Set by StoreStaffAccess for staff tokens; null for the store admin and every other audience. */
+    private function staff(Request $request): ?StoreStaff
+    {
+        return $request->attributes->get('store_staff');
+    }
+
     private function respond(bool $success, string $message, array $extra = [], int $http = 200)
     {
         return response()->json(array_merge([
-            'status'  => ['success' => $success, 'httpStatus' => $http],
+            'status' => ['success' => $success, 'httpStatus' => $http],
             'message' => $message,
         ], $extra), $http);
     }
