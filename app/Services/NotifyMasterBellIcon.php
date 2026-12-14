@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Models\NotificationMaster;
 use App\Models\User;
+use App\Services\Push\PushNotifier;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Log;
 
@@ -53,7 +54,8 @@ class NotifyMasterBellIcon
         int $recipientId,
         int $agencyId,
         array $payload = [],
-        ?string $dedupeKey = null
+        ?string $dedupeKey = null,
+        bool $push = true
     ): ?NotificationMaster {
         try {
             $definition = config("notification_master.types.$type");
@@ -65,7 +67,7 @@ class NotifyMasterBellIcon
             $actionUrl = $payload['action_url']
                 ?? (isset($definition['action_url']) ? $this->render($definition['action_url'], $payload) : null);
 
-            return NotificationMaster::create([
+            $row = NotificationMaster::create([
                 'AgencyID'       => $agencyId,
                 'recipient_type' => $recipientType,
                 'recipient_id'   => $recipientId,
@@ -76,6 +78,13 @@ class NotifyMasterBellIcon
                 'action_url'     => $actionUrl,
                 'dedupe_key'     => $dedupeKey,
             ]);
+
+            // Same notification on the phone (customer / store apps). Never throws.
+            if ($push) {
+                PushNotifier::afterBell($row);
+            }
+
+            return $row;
         } catch (QueryException $e) {
             // 23000 = duplicate dedupe_key: the notification already exists, which is fine
             if ((string) $e->getCode() !== '23000') {

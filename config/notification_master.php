@@ -23,6 +23,18 @@ return [
             'action_url' => '/store-panel/',
         ],
 
+        // to the customer, when their payment to a store went through
+        'payment_success' => [
+            'title'      => 'Payment successful',
+            'message'    => '₹{amount} paid to {store} (Ref {ref}).',
+        ],
+
+        // admin panel -> stores ("Send notification")
+        'admin_announcement' => [
+            'title'   => '{title}',
+            'message' => '{message}',
+        ],
+
         'cashback_pending' => [
             'title'      => 'Cashback pending',
             'message'    => '₹{cashback} cashback for {customer} (Ref {ref}) is pending approval.',

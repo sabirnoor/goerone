@@ -172,6 +172,7 @@ class TicketService
             if (!$internal) {
                 DB::afterCommit(fn () => SupportNotifier::notify('new_message', $t, ['by' => $a]));
             }
+            DB::afterCommit(fn () => SupportRealtime::messageCreated($m));   // live chat (best effort, never throws)
             return $m;
         });
     }

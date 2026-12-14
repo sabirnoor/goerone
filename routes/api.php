@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\API\AuthController;
+use App\Http\Controllers\API\PushController;
 use App\Http\Controllers\API\EarningController;
 use App\Http\Controllers\LegalPolicyController;
 use App\Http\Controllers\API\LoyaltyController;
@@ -207,6 +208,14 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class])->group(function 
     Route::post('store-settlements/my-list',      [StoreSettlementController::class, 'storeIndex']); // NEW
     Route::post('store-settlements/my-due',       [StoreSettlementController::class, 'storeDueTransactions']);
     Route::post('store-settlements/my-show/{id}', [StoreSettlementController::class, 'storeShow'])->whereNumber('id');
+
+    // push notifications (customer app + partner app devices; admin -> stores)
+    Route::prefix('push')->group(function () {
+        Route::post('/register', [PushController::class, 'register'])->middleware('throttle:30,1');
+        Route::post('/unregister', [PushController::class, 'unregister']);
+        Route::post('/test', [PushController::class, 'test'])->middleware('throttle:5,1');
+        Route::post('/admin/broadcast', [PushController::class, 'adminBroadcast'])->middleware('throttle:10,1');
+    });
 
     Route::prefix('notifications')->group(function () {
     Route::post('/', [NotificationMasterController::class, 'index']);

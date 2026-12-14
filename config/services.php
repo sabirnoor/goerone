@@ -35,6 +35,12 @@ return [
         ],
     ],
 
+    // Push notifications (Firebase Cloud Messaging HTTP v1). Path to the
+    // service-account JSON, kept outside public/. Empty = push off.
+    'fcm' => [
+        'credentials' => env('FIREBASE_CREDENTIALS'),
+    ],
+
     'ozilconnect' => [
         'url' => env('OZILCONNECT_API_URL'),
         'key' => env('OZILCONNECT_API_KEY'),
