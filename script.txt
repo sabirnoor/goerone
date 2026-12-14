@@ -1021,3 +1021,34 @@ CREATE TABLE `store_staff_notification_reads` (
     PRIMARY KEY (`staff_id`, `notification_id`),
     KEY `store_staff_notification_reads_notification_id_index` (`notification_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+
+CREATE TABLE IF NOT EXISTS `push_device_tokens` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+
+    `AgencyID` BIGINT UNSIGNED NULL,
+
+    `owner_type` VARCHAR(20) NOT NULL COMMENT 'customer | store',
+
+    `owner_id` BIGINT UNSIGNED NOT NULL,
+
+    `app` VARCHAR(20) NOT NULL COMMENT 'customer | partner',
+
+    `platform` VARCHAR(20) NULL COMMENT 'android | ios',
+
+    `token` VARCHAR(255) NOT NULL,
+
+    `last_used_at` TIMESTAMP NULL DEFAULT NULL,
+
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+
+    UNIQUE KEY `push_device_tokens_token_unique` (`token`),
+
+    KEY `push_device_tokens_owner_type_owner_id_index` (`owner_type`, `owner_id`)
+
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
