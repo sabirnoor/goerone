@@ -1017,6 +1017,8 @@ class LoyaltyController extends Controller
                             // bell notifications for the store
                             $notifier = app(NotifyMasterBellIcon::class);
                             $custName = trim(($user->fname ?? '').' '.($user->lname ?? '')) ?: ($user->name ?? 'Customer');
+                            // true = the store recorded it itself (cash at the counter): no phone push to the store
+                            $byStore = $authUser instanceof Store;
 
                             $notifier->send('payment_received', 'store', (int) $stores_id, (int) $AgencyID, [
                                 'amount' => (float) $request->order_amount,
@@ -1024,6 +1026,7 @@ class LoyaltyController extends Controller
                                 'customer' => $custName,
                                 'ref' => $referneceNo,
                                 'redemption_id' => $redemption_id,
+                                'by_store' => $byStore,
                             ], 'payment_received:'.$redemption_id);
 
                             if ($rewardEarns > 0) {
@@ -1032,7 +1035,20 @@ class LoyaltyController extends Controller
                                     'customer' => $custName,
                                     'ref' => $referneceNo,
                                     'redemption_id' => $redemption_id,
+                                    'by_store' => $byStore,
                                 ], 'cashback_pending:'.$redemption_id);
+                            }
+
+                            // receipt for the customer (bell + push)
+                            try {
+                                $notifier->send('payment_success', 'customer', (int) $user->id, (int) $AgencyID, [
+                                    'amount' => (float) $request->order_amount,
+                                    'store' => (string) (Store::where('id', (int) $stores_id)->value('store_name') ?: 'the store'),
+                                    'ref' => $referneceNo,
+                                    'redemption_id' => $redemption_id,
+                                ], 'payment_success:'.$redemption_id);
+                            } catch (\Throwable $e) {
+                                Log::warning('payment_success notify: '.$e->getMessage());
                             }
                             // For Notification to customer and store
                             // if ((int) ($request->mep ?? 0) !== 1) {

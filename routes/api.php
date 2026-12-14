@@ -11,7 +11,6 @@ use App\Http\Controllers\API\StaffController;
 use App\Http\Controllers\API\StoreController;
 use App\Http\Controllers\API\StoreOnboardingController;
 use App\Http\Controllers\API\StoreRegistrationController;
-use App\Http\Controllers\API\StoreStaffController;
 use App\Http\Controllers\API\SupportConfigController;
 use App\Http\Controllers\API\SupportTicketController;
 use App\Http\Controllers\API\VendorMasterController;
@@ -215,6 +214,14 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
         Route::post('/logs', [StoreStaffController::class, 'logs']);     // admin
         Route::post('/me', [StoreStaffController::class, 'me']);         // admin + staff
         Route::post('/payments', [StoreStaffController::class, 'payments']); // staff dashboard feed
+    });
+
+    // push notifications (customer app + partner app devices; admin -> stores)
+    Route::prefix('push')->group(function () {
+        Route::post('/register', [PushController::class, 'register'])->middleware('throttle:30,1');
+        Route::post('/unregister', [PushController::class, 'unregister']);
+        Route::post('/test', [PushController::class, 'test'])->middleware('throttle:5,1');
+        Route::post('/admin/broadcast', [PushController::class, 'adminBroadcast'])->middleware('throttle:10,1');
     });
 
     Route::prefix('notifications')->group(function () {

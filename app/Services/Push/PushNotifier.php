@@ -1,0 +1,133 @@
+<?php
+
+namespace App\Services\Push;
+
+use App\Models\NotificationMaster;
+use App\Models\PushDeviceToken;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Phone push for GoerOne customer + partner apps.
+ *
+ * Every in-app bell notification (NotifyMasterBellIcon::send) for a customer
+ * or a store is also pushed to that account's phones, so there is ONE place
+ * that decides what a person is told: config/notification_master.php.
+ *
+ * Never throws and never delays the API response: the push goes out after
+ * the DB commit and after the HTTP response has been sent.
+ *
+ * Sound: "payment_received" (a customer paid the store) uses the special
+ * payment sound + the partner app's "goerone_payments" channel; everything
+ * else uses the phone's default sound.
+ */
+class PushNotifier
+{
+    /** Android channel ids - created by the apps (same ids in both apps). */
+    public const CHANNEL_DEFAULT = 'goerone_default';
+    public const CHANNEL_PAYMENTS = 'goerone_payments';
+
+    /** File names in the apps: android/app/src/main/res/raw/payment_received.wav, ios Runner/payment_received.caf */
+    public const PAYMENT_SOUND_ANDROID = 'payment_received';
+    public const PAYMENT_SOUND_IOS = 'payment_received.caf';
+
+    /** Payload keys the app may use to open the right screen. */
+    private const DATA_KEYS = ['ref', 'redemption_id', 'ticket_id', 'ticket_no', 'card_id'];
+
+    // ------------------------------------------------------------------ bell -> push
+
+    /** Called right after a bell row is created. */
+    public static function afterBell(NotificationMaster $n): void
+    {
+        try {
+            if (!isset(PushDeviceToken::APP_FOR[$n->recipient_type])) return;   // admin / staff: web only
+            if (!empty(($n->data ?? [])['by_store']) && $n->recipient_type === 'store') return; // the store did it itself
+            if (!app(FcmClient::class)->enabled()) return;
+
+            $id = (int) $n->id;
+            DB::afterCommit(fn () => self::later(fn () => self::sendBell($id)));
+        } catch (\Throwable $e) {
+            Log::warning('[Push] afterBell: ' . $e->getMessage());
+        }
+    }
+
+    public static function sendBell(int $notificationId): void
+    {
+        try {
+            $n = NotificationMaster::find($notificationId);   // gone = rolled back
+            if (!$n) return;
+
+            $data = is_array($n->data) ? $n->data : [];
+            $extra = ['type' => (string) $n->type, 'notification_id' => (string) $n->id, 'action_url' => (string) ($n->action_url ?? '')];
+            foreach (self::DATA_KEYS as $k) {
+                if (isset($data[$k]) && is_scalar($data[$k])) $extra[$k] = (string) $data[$k];
+            }
+
+            self::toOwners($n->recipient_type, [(int) $n->recipient_id], $n->title, $n->message, $extra,
+                payment: $n->type === 'payment_received');
+        } catch (\Throwable $e) {
+            Log::warning('[Push] sendBell: ' . $e->getMessage());
+        }
+    }
+
+    // ------------------------------------------------------------------ direct
+
+    /**
+     * Push to the devices of many owners (e.g. admin broadcast to stores).
+     * @return int devices reached
+     */
+    public static function toOwners(string $ownerType, array $ownerIds, string $title, string $body, array $data = [], bool $payment = false): int
+    {
+        $app = PushDeviceToken::APP_FOR[$ownerType] ?? null;
+        $fcm = app(FcmClient::class);
+        if (!$app || !$ownerIds || !$fcm->enabled()) return 0;
+
+        $tokens = PushDeviceToken::where('owner_type', $ownerType)->where('app', $app)
+            ->whereIn('owner_id', array_unique($ownerIds))->pluck('token')->all();
+        if (!$tokens) return 0;
+
+        $results = $fcm->sendMany(self::message($title, $body, $data, $payment), $tokens);
+
+        $dead = array_keys(array_filter($results, fn ($r) => $r === FcmClient::INVALID_TOKEN));
+        $ok = array_keys(array_filter($results, fn ($r) => $r === FcmClient::OK));
+        if ($dead) PushDeviceToken::whereIn('token', $dead)->delete();
+        if ($ok) PushDeviceToken::whereIn('token', $ok)->update(['last_used_at' => now()]);
+
+        return count($ok);
+    }
+
+    /** Run after the HTTP response (or now when there is no response: queue / cron). */
+    public static function later(\Closure $fn): void
+    {
+        if (app()->runningInConsole()) {
+            $fn();
+            return;
+        }
+        app()->terminating(function () use ($fn) {
+            @set_time_limit(120);
+            try { $fn(); } catch (\Throwable $e) { Log::warning('[Push] ' . $e->getMessage()); }
+        });
+    }
+
+    /** FCM v1 message (without token). Data values must be strings. */
+    public static function message(string $title, string $body, array $data, bool $payment): array
+    {
+        $data = array_map(fn ($v) => (string) $v, array_filter($data, fn ($v) => is_scalar($v)));
+
+        return [
+            'notification' => ['title' => $title, 'body' => $body],
+            'data' => (object) $data,
+            'android' => [
+                'priority' => 'HIGH',
+                'notification' => [
+                    'channel_id' => $payment ? self::CHANNEL_PAYMENTS : self::CHANNEL_DEFAULT,
+                    'sound' => $payment ? self::PAYMENT_SOUND_ANDROID : 'default',
+                ],
+            ],
+            'apns' => [
+                'headers' => ['apns-priority' => '10'],
+                'payload' => ['aps' => ['sound' => $payment ? self::PAYMENT_SOUND_IOS : 'default']],
+            ],
+        ];
+    }
+}
