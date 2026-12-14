@@ -2,9 +2,13 @@
 
 namespace App\Services\Support;
 
+use App\Models\NotificationMaster;
 use App\Models\SupportTicket;
+use App\Models\SupportTicketMessage;
 use App\Services\NotifyMasterBellIcon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Single hook point for every support notification. Channel today: the in-app bell (NotifyMasterBellIcon).
@@ -45,7 +49,7 @@ class SupportNotifier
     /** events that should only ever be sent once per person per ticket */
     private const ONCE = ['sla_warning', 'sla_breached', 'escalated'];
 
-    /** @param array{by?: ?SupportActor} $ctx */
+    /** @param array{by?: ?SupportActor, message?: SupportTicketMessage} $ctx */
     public static function notify(string $event, SupportTicket $t, array $ctx = []): void
     {
         try {
@@ -54,7 +58,7 @@ class SupportNotifier
 
             foreach (self::recipients($event, $t) as [$type, $id]) {
                 if ($by && $by->type === $type && (int) $by->id === (int) $id) continue;   // not about their own action
-                self::deliver($type, (int) $id, $event, $t);
+                self::deliver($type, (int) $id, $event, $t, $ctx['message'] ?? null);
             }
         } catch (\Throwable $e) {
             Log::warning('support notify failed: ' . $e->getMessage());
@@ -73,7 +77,7 @@ class SupportNotifier
     }
 
     /** Bell today. WhatsApp / mail later: call your GoerOneNotifier here as well. */
-    private static function deliver(string $recipientType, int $recipientId, string $event, SupportTicket $t): void
+    private static function deliver(string $recipientType, int $recipientId, string $event, SupportTicket $t, ?SupportTicketMessage $m = null): void
     {
         $payload = [
             'ticket_id' => $t->id,
@@ -87,7 +91,43 @@ class SupportNotifier
 
         $dedupe = in_array($event, self::ONCE, true) ? "support:{$event}:{$t->id}:{$recipientType}:{$recipientId}" : null;
 
+        // Chat: keep ONE bell row per ticket per person - the latest message, on top, unread.
+        if ($event === 'new_message') {
+            $payload['sender'] = self::senderLabel($m, $t);
+            $payload['preview'] = $m ? (Str::limit(trim((string) $m->message), 120) ?: 'Sent an attachment') : $t->subject;
+            $dedupe = "support:chat:{$t->id}:{$recipientType}:{$recipientId}";
+            self::dropOld($dedupe);
+        }
+
         app(NotifyMasterBellIcon::class)->send(self::EVENTS[$event], $recipientType, $recipientId, (int) $t->AgencyID, $payload, $dedupe);
+    }
+
+    /** Who wrote it, as the recipient should read it. */
+    private static function senderLabel(?SupportTicketMessage $m, SupportTicket $t): string
+    {
+        return match ($m?->sender_type) {
+            'admin', 'staff' => 'GoerOne Support',
+            'store' => (string) (DB::table('stores')->where('id', $t->store_id)->value('store_name') ?: 'Store'),
+            'customer' => 'Customer',
+            default => 'New message',
+        };
+    }
+
+    /** Removes the earlier chat notification for this ticket + person (the new one replaces it). */
+    private static function dropOld(string $dedupe): void
+    {
+        try {
+            $ids = NotificationMaster::where('dedupe_key', $dedupe)->pluck('id');
+            if ($ids->isEmpty()) return;
+            NotificationMaster::whereIn('id', $ids)->delete();
+            try {
+                DB::table('store_staff_notification_reads')->whereIn('notification_id', $ids)->delete();
+            } catch (\Throwable $e) {
+                // table only exists where store staff login is installed
+            }
+        } catch (\Throwable $e) {
+            Log::warning('support chat bell cleanup failed: ' . $e->getMessage());
+        }
     }
 
     private static function urlFor(string $recipientType, int $ticketId): string

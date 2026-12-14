@@ -63,8 +63,11 @@ class PushNotifier
                 if (isset($data[$k]) && is_scalar($data[$k])) $extra[$k] = (string) $data[$k];
             }
 
+            // chat messages of one ticket replace each other on the lock screen
+            $collapse = ($n->type === 'support_new_message' && isset($data['ticket_id'])) ? 'support-ticket-' . $data['ticket_id'] : null;
+
             self::toOwners($n->recipient_type, [(int) $n->recipient_id], $n->title, $n->message, $extra,
-                payment: $n->type === 'payment_received');
+                payment: $n->type === 'payment_received', collapse: $collapse);
         } catch (\Throwable $e) {
             Log::warning('[Push] sendBell: ' . $e->getMessage());
         }
@@ -76,7 +79,7 @@ class PushNotifier
      * Push to the devices of many owners (e.g. admin broadcast to stores).
      * @return int devices reached
      */
-    public static function toOwners(string $ownerType, array $ownerIds, string $title, string $body, array $data = [], bool $payment = false): int
+    public static function toOwners(string $ownerType, array $ownerIds, string $title, string $body, array $data = [], bool $payment = false, ?string $collapse = null): int
     {
         $app = PushDeviceToken::APP_FOR[$ownerType] ?? null;
         $fcm = app(FcmClient::class);
@@ -86,7 +89,7 @@ class PushNotifier
             ->whereIn('owner_id', array_unique($ownerIds))->pluck('token')->all();
         if (!$tokens) return 0;
 
-        $results = $fcm->sendMany(self::message($title, $body, $data, $payment), $tokens);
+        $results = $fcm->sendMany(self::message($title, $body, $data, $payment, $collapse), $tokens);
 
         $dead = array_keys(array_filter($results, fn ($r) => $r === FcmClient::INVALID_TOKEN));
         $ok = array_keys(array_filter($results, fn ($r) => $r === FcmClient::OK));
@@ -110,11 +113,12 @@ class PushNotifier
     }
 
     /** FCM v1 message (without token). Data values must be strings. */
-    public static function message(string $title, string $body, array $data, bool $payment): array
+    public static function message(string $title, string $body, array $data, bool $payment, ?string $collapse = null): array
     {
         $data = array_map(fn ($v) => (string) $v, array_filter($data, fn ($v) => is_scalar($v)));
+        if ($collapse) $data['collapse'] = $collapse;
 
-        return [
+        $msg = [
             'notification' => ['title' => $title, 'body' => $body],
             'data' => (object) $data,
             'android' => [
@@ -129,5 +133,10 @@ class PushNotifier
                 'payload' => ['aps' => ['sound' => $payment ? self::PAYMENT_SOUND_IOS : 'default']],
             ],
         ];
+        if ($collapse) {
+            $msg['android']['notification']['tag'] = $collapse;          // replaces the previous one in the tray
+            $msg['apns']['headers']['apns-collapse-id'] = $collapse;
+        }
+        return $msg;
     }
 }

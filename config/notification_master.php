@@ -56,7 +56,7 @@ return [
     'support_ticket_created'      => ['title' => 'Ticket raised',               'message' => '{ticket_no}: {subject}'],
     'support_ticket_assigned'     => ['title' => 'Ticket assigned',             'message' => '{ticket_no}: {subject}'],
     'support_ticket_unassigned'   => ['title' => 'Ticket needs an owner',       'message' => '{ticket_no} has no available staff: {subject}'],
-    'support_new_message'         => ['title' => 'New message on {ticket_no}',  'message' => '{subject}'],
+    'support_new_message'         => ['title' => '{sender} · {ticket_no}',      'message' => '{preview}'],
     'support_status_changed'      => ['title' => 'Ticket status updated',       'message' => '{ticket_no} is now {status_label}'],
     'support_info_requested'      => ['title' => 'More information needed',     'message' => '{ticket_no}: please check the latest message'],
     'support_resolution_proposed' => ['title' => 'Resolution needs approval',   'message' => '{ticket_no}: {subject}'],

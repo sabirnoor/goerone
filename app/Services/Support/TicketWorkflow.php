@@ -129,6 +129,10 @@ class TicketWorkflow
     {
         self::work($a, $t);
         DB::transaction(function () use ($a, $t, $details) {
+            // New / waiting tickets can't jump straight to resolved: pick them up first (logged, no extra notification).
+            if (in_array($t->status, [T::NEW, T::AWAITING_CUSTOMER, T::AWAITING_VENDOR], true)) {
+                self::move($t, T::IN_PROGRESS, $a, 'picked up to resolve', false);
+            }
             $t->resolution_details = $details;
             $t->resolution_by = $a->id;
 

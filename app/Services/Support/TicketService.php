@@ -162,6 +162,10 @@ class TicketService
                 $t->update(['first_response_at' => now()]);
                 self::log($t, $a, 'first_response', null, now()->toDateTimeString());
             }
+            // support replied on a New ticket -> it is being worked on
+            if ($a->isInternal() && !$internal && $t->status === SupportTicket::NEW) {
+                TicketWorkflow::move($t, SupportTicket::IN_PROGRESS, $a, 'support replied', false);
+            }
 
             // requester answered a question -> back to work
             $awaiting = [SupportTicket::AWAITING_CUSTOMER, SupportTicket::AWAITING_VENDOR];
@@ -170,7 +174,7 @@ class TicketService
             }
 
             if (!$internal) {
-                DB::afterCommit(fn () => SupportNotifier::notify('new_message', $t, ['by' => $a]));
+                DB::afterCommit(fn () => SupportNotifier::notify('new_message', $t, ['by' => $a, 'message' => $m]));
             }
             DB::afterCommit(fn () => SupportRealtime::messageCreated($m));   // live chat (best effort, never throws)
             return $m;
