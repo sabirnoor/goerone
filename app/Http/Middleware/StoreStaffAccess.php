@@ -21,7 +21,7 @@ use Illuminate\Support\Str;
 class StoreStaffAccess
 {
     /** Paths (relative to /api) every signed-in staff member may call. */
-    private const ALWAYS = ['logout', 'store-staff/me'];
+    private const ALWAYS = ['logout', 'store/logout', 'store-staff/me'];
 
     /** permission key => path patterns (Str::is wildcards). Anything not listed here is admin-only. */
     private const MAP = [
