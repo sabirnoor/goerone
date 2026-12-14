@@ -6,6 +6,8 @@ use App\Http\Controllers\Auth\Concerns\HandlesStoreStaffLogin;
 use App\Http\Controllers\Controller;
 use App\Models\LoyaltyUserCard;
 use App\Models\Store;
+use App\Models\StoreStaff;
+use App\Models\StoreStaffActivityLog;
 use App\Models\User;
 use App\Services\EmailService;
 use App\Services\OtpService;
@@ -590,11 +592,26 @@ class StoreAuthController extends Controller
         ]);
     }
 
+    // public function logout(Request $request)
+    // {
+    //     $request->user()->currentAccessToken()->delete();
+
+    //     return response()->json(['message' => 'Successfully logged out']);
+    // }
+
     public function logout(Request $request)
     {
+        // staff sign-outs go to the activity log (the store admin's do not)
+        if ($staffId = StoreStaff::idFromRequest($request)) {
+            StoreStaffActivityLog::record($staffId, 'logout', 'Signed out', [], $request);
+        }
+
         $request->user()->currentAccessToken()->delete();
 
-        return response()->json(['message' => 'Successfully logged out']);
+        return response()->json([
+            'status' => ['success' => true, 'httpStatus' => 200],
+            'message' => 'Successfully logged out',
+        ]);
     }
 
     public function profile(Request $request)

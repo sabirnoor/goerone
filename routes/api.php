@@ -267,6 +267,9 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
         Route::post('/tickets/escalate', [SupportTicketController::class, 'escalate']);
     });
 
+    Route::post('/store/logout', [StoreAuthController::class, 'logout']);
+    Route::get('/store/profile', [StoreAuthController::class, 'profile']);
+
 });
 
 // Store onboarding (draft -> pending). Store token, deliberately NOT behind EnsureStoreApproved.
@@ -298,10 +301,10 @@ Route::middleware('auth:sanctum')->prefix('vendor-master')->group(function () {
 
 Route::get('/store-pay/resolve/{handle}', [StoreController::class, 'resolveByHandle'])->middleware('throttle:60,1');
 
-Route::middleware('auth:store')->group(function () {
-    Route::post('/store/logout', [StoreAuthController::class, 'logout']);
-    Route::get('/store/profile', [StoreAuthController::class, 'profile']);
-});
+// Route::middleware('auth:store')->group(function () {
+//     Route::post('/store/logout', [StoreAuthController::class, 'logout']);
+//     Route::get('/store/profile', [StoreAuthController::class, 'profile']);
+// });
 
 Route::middleware('apiKey')->group(function () {
 
