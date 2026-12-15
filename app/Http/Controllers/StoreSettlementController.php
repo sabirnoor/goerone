@@ -60,10 +60,10 @@ class StoreSettlementController extends Controller
             $query->where('store_id', (int) $request->store_id);
         }
         if ($request->filled('keyword')) {
-            $kw = '%' . addcslashes(trim($request->keyword), '\\%_') . '%';
+            $kw = '%'.addcslashes(trim($request->keyword), '\\%_').'%';
             $query->where(function ($q) use ($kw) {
                 $q->where('settlement_no', 'like', $kw)
-                    ->orWhereHas('store', fn($s) => $s->where('store_name', 'like', $kw));
+                    ->orWhereHas('store', fn ($s) => $s->where('store_name', 'like', $kw));
             });
         }
         if ($request->filled('from')) {
@@ -107,11 +107,46 @@ class StoreSettlementController extends Controller
     public function dueTransactions(Request $request)
     {
         $filters = $this->dueFilters($request);
-        if (!is_array($filters)) {
+        if (! is_array($filters)) {
             return $filters;
         }
 
         return response()->json($this->settlementService->dueTransactions(
+            $this->agencyId($request->user()),
+            $request->filled('store_id') ? (int) $request->store_id : null,
+            $filters,
+            $this->perPage($request, 25)
+        ));
+    }
+
+    /** Filters of the expected-transactions endpoints; returns the array, or a validation response */
+    private function expectedFilters(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'status' => 'nullable|in:PENDING,FAILED,SUCCESS,NONE,VOUCHER',
+            'from' => 'nullable|date_format:Y-m-d',
+            'to' => 'nullable|date_format:Y-m-d',
+            'keyword' => 'nullable|string|max:100',
+        ]);
+        if ($validator->fails()) {
+            return $this->validationError($validator);
+        }
+
+        return $request->only(['status', 'from', 'to', 'keyword']);
+    }
+
+    /**
+     * Admin: transactions with no settlement generated yet that are not due yet (recent), with the expected
+     * net settlement amount and the date they become due. Optional store_id.
+     */
+    public function expectedTransactions(Request $request)
+    {
+        $filters = $this->expectedFilters($request);
+        if (! is_array($filters)) {
+            return $filters;
+        }
+
+        return response()->json($this->settlementService->expectedTransactions(
             $this->agencyId($request->user()),
             $request->filled('store_id') ? (int) $request->store_id : null,
             $filters,
@@ -124,6 +159,7 @@ class StoreSettlementController extends Controller
     private function storeScope(Request $request)
     {
         $user = $request->user();
+
         return StoreSettlements::where('store_id', $user->id)->where('AgencyID', $user->AgencyID);
     }
 
@@ -157,14 +193,33 @@ class StoreSettlementController extends Controller
     public function storeDueTransactions(Request $request)
     {
         $user = $request->user();
-        abort_if(!$user || empty($user->id), 403);
+        abort_if(! $user || empty($user->id), 403);
 
         $filters = $this->dueFilters($request);
-        if (!is_array($filters)) {
+        if (! is_array($filters)) {
             return $filters;
         }
 
         return response()->json($this->settlementService->dueTransactions(
+            (int) $user->AgencyID,
+            (int) $user->id,
+            $filters,
+            $this->perPage($request, 20)
+        ));
+    }
+
+    /** Store panel (read only): the store's own expected (not yet due) transactions */
+    public function storeExpectedTransactions(Request $request)
+    {
+        $user = $request->user();
+        abort_if(! $user || empty($user->id), 403);
+
+        $filters = $this->expectedFilters($request);
+        if (! is_array($filters)) {
+            return $filters;
+        }
+
+        return response()->json($this->settlementService->expectedTransactions(
             (int) $user->AgencyID,
             (int) $user->id,
             $filters,
@@ -197,7 +252,7 @@ class StoreSettlementController extends Controller
         $query = StoreSettlements::with([
             'store',
             'items.redemption',
-            'payments'
+            'payments',
         ]);
 
         // scope to the caller's agency (previously any id could be read)
@@ -241,7 +296,7 @@ class StoreSettlementController extends Controller
 
         // ignoring the due days is a testing tool: blocked on production unless explicitly enabled
         $ignoreDue = $request->boolean('ignore_due');
-        if ($ignoreDue && app()->environment('production') && !config('settlement.allow_test_override')) {
+        if ($ignoreDue && app()->environment('production') && ! config('settlement.allow_test_override')) {
             return response()->json([
                 'status' => ['success' => false, 'httpStatus' => 403],
                 'message' => 'Ignoring due days is disabled on production.',

@@ -584,6 +584,230 @@ class StoreSettlementService
     }
 
     /* ------------------------------------------------------------------
+     * EXPECTED TRANSACTIONS
+     * Every transaction that is NOT in a settlement yet (settlement_id is null): recent ones that are not due
+     * yet AND due ones still waiting for the next generation run (expected_on in the past):
+     *   - redemptions (status completed), with their reward_wallet_temp status (PENDING / FAILED / SUCCESS / NONE)
+     *   - voucher purchases (voucher_purchase_ledger, status posted)
+     * Stores without a settlement_day are never due: their transactions are listed with expected_on = null.
+     * FAILED redemptions will never settle, so they get no net amount and are kept out of the expected total.
+     * $f: status (PENDING|FAILED|SUCCESS|NONE|VOUCHER), keyword, from, to (Y-m-d, transaction date)
+     * ------------------------------------------------------------------ */
+    private function expectedRedemptionBase(?int $agencyId, ?int $storeId, array $f, string $today)
+    {
+        return DB::table('redemption')
+            ->join('stores', 'stores.id', '=', 'redemption.stores_id')
+            ->whereNull('redemption.settlement_id')
+            ->where('redemption.status', 'completed')
+            ->when($agencyId, fn ($q) => $q->where('redemption.AgencyID', $agencyId))
+            ->when($storeId, fn ($q) => $q->where('redemption.stores_id', $storeId))
+            ->when(! empty($f['from']), fn ($q) => $q->whereDate('redemption.redemption_date', '>=', $f['from']))
+            ->when(! empty($f['to']), fn ($q) => $q->whereDate('redemption.redemption_date', '<=', $f['to']))
+            ->when(! empty($f['keyword']), function ($q) use ($f) {
+                $kw = '%'.addcslashes(trim($f['keyword']), '\\%_').'%';
+                $q->where(fn ($w) => $w->where('redemption.referneceNo', 'like', $kw)->orWhere('stores.store_name', 'like', $kw));
+            });
+    }
+
+    private function expectedVoucherBase(?int $agencyId, ?int $storeId, array $f, string $today)
+    {
+        return DB::table('voucher_purchase_ledger as vl')
+            ->join('stores', 'stores.id', '=', 'vl.store_id')
+            ->where('vl.status', 'posted')
+            ->whereNull('vl.settlement_id')
+            ->when($agencyId, fn ($q) => $q->where('vl.AgencyID', $agencyId))
+            ->when($storeId, fn ($q) => $q->where('vl.store_id', $storeId))
+            ->when(! empty($f['from']), fn ($q) => $q->whereDate('vl.paid_at', '>=', $f['from']))
+            ->when(! empty($f['to']), fn ($q) => $q->whereDate('vl.paid_at', '<=', $f['to']))
+            ->when(! empty($f['keyword']), function ($q) use ($f) {
+                $kw = '%'.addcslashes(trim($f['keyword']), '\\%_').'%';
+                $q->where(fn ($w) => $w->where('vl.order_no', 'like', $kw)->orWhere('stores.store_name', 'like', $kw)->orWhere('vl.voucher_name', 'like', $kw));
+            });
+    }
+
+    public function expectedTransactions(?int $agencyId, ?int $storeId, array $f = [], int $perPage = 25): array
+    {
+        $today = Carbon::now(self::TZ)->toDateString();
+        $statusSql = self::TEMP_STATUS_SQL;
+        $status = $f['status'] ?? null;
+
+        $hasDay = "(stores.settlement_day IS NOT NULL AND stores.settlement_day <> '')";
+
+        /* ---------- rows (redemptions + voucher purchases, one paginated list) ---------- */
+        $reds = $this->expectedRedemptionBase($agencyId, $storeId, $f, $today)
+            ->when($status && $status !== 'VOUCHER', fn ($q) => $q->whereRaw("({$statusSql}) = ?", [$status]))
+            ->selectRaw("'redemption' AS item_type")
+            ->selectRaw('redemption.redemption_id AS source_id')
+            ->selectRaw('CONVERT(redemption.referneceNo USING utf8mb4) COLLATE utf8mb4_unicode_ci AS ref_no')
+            ->selectRaw('redemption.redemption_date AS txn_date')
+            ->selectRaw('redemption.stores_id AS stores_id')
+            ->selectRaw('stores.store_name AS store_name')
+            ->selectRaw('stores.settlement_day AS settlement_day')
+            ->selectRaw('redemption.is_cash AS is_cash')
+            ->selectRaw('redemption.order_amount AS order_amount')
+            ->selectRaw('redemption.discount AS commission')
+            ->selectRaw("({$statusSql}) AS temp_status")
+            ->selectRaw("CASE WHEN {$hasDay} THEN DATE_ADD(DATE(redemption.redemption_date), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY) ELSE NULL END AS expected_on")
+            ->selectRaw("CASE WHEN {$hasDay} THEN DATEDIFF(DATE_ADD(DATE(redemption.redemption_date), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY), ?) ELSE NULL END AS days_left", [$today])
+            ->selectRaw('NULL AS description')
+            ->selectRaw('NULL AS voucher_net');
+
+        $vouchers = $this->expectedVoucherBase($agencyId, $storeId, $f, $today)
+            ->selectRaw("'voucher_purchase' AS item_type")
+            ->selectRaw('vl.id AS source_id')
+            ->selectRaw('CONVERT(vl.order_no USING utf8mb4) COLLATE utf8mb4_unicode_ci AS ref_no')
+            ->selectRaw('vl.paid_at AS txn_date')
+            ->selectRaw('vl.store_id AS stores_id')
+            ->selectRaw('stores.store_name AS store_name')
+            ->selectRaw('stores.settlement_day AS settlement_day')
+            ->selectRaw('NULL AS is_cash')
+            ->selectRaw('vl.face_value AS order_amount')
+            ->selectRaw('vl.commission_amount AS commission')
+            ->selectRaw('NULL AS temp_status')
+            ->selectRaw("CASE WHEN {$hasDay} THEN DATE_ADD(DATE(vl.paid_at), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY) ELSE NULL END AS expected_on")
+            ->selectRaw("CASE WHEN {$hasDay} THEN DATEDIFF(DATE_ADD(DATE(vl.paid_at), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY), ?) ELSE NULL END AS days_left", [$today])
+            ->selectRaw("CONCAT(COALESCE(vl.voucher_name, 'Voucher'), ' x ', vl.quantity) AS description")
+            ->selectRaw('vl.store_payable AS voucher_net');
+
+        if ($status === 'VOUCHER') {
+            $union = $vouchers;
+        } elseif ($status) {
+            $union = $reds; // an approval status only exists on redemptions
+        } else {
+            $union = $reds->unionAll($vouchers);
+        }
+
+        $list = DB::query()
+            ->fromSub($union, 'x')
+            ->orderByDesc('x.txn_date')
+            ->orderByDesc('x.source_id')
+            ->paginate($perPage);
+
+        // net settlement amount per redemption row (same calculation as generation); this page only
+        $redIds = collect($list->items())->where('item_type', 'redemption')->pluck('source_id')->all();
+        $calc = [];
+        if ($redIds) {
+            $models = DB::table('redemption')->whereIn('redemption_id', $redIds)->orderBy('redemption_id')->get();
+            $vd = $this->voucherDiscounts($models);
+            foreach ($models as $r) {
+                $key = self::refKey($r->referneceNo);
+                $calc[$r->redemption_id] = self::calculateRedemption($r, $vd[$key]['store'] ?? '0.00', $vd[$key]['goerone'] ?? '0.00');
+                unset($vd[$key]);
+            }
+        }
+
+        // discounts / gateway fee of the voucher purchase rows (stored on the ledger when the order was paid)
+        $vIds = collect($list->items())->where('item_type', 'voucher_purchase')->pluck('source_id')->all();
+        $vRows = $vIds ? DB::table('voucher_purchase_ledger')->whereIn('id', $vIds)->get()->keyBy('id') : collect();
+
+        $list->getCollection()->transform(function ($row) use ($calc, $vRows) {
+            // same breakdown as the settlement items: store / GoerOne discount, voucher discount, commission, PG fee
+            $row->store_discount = $row->goerone_discount = $row->voucher_discount = $row->goerone_voucher_discount = $row->pg_fee = null;
+
+            if ($row->item_type === 'voucher_purchase') {
+                $v = $vRows[$row->source_id] ?? null;
+                $row->net_amount = self::dec($row->voucher_net);
+                $row->will_settle = true;
+                if ($v) {
+                    $row->store_discount = self::dec($v->store_discount);
+                    $row->goerone_discount = self::dec($v->admin_discount);
+                    $row->voucher_discount = '0.00'; // the purchase itself, not a use
+                    $row->goerone_voucher_discount = '0.00';
+                    $row->pg_fee = self::dec($v->pg_fee);
+                }
+            } else {
+                $c = $calc[$row->source_id] ?? null;
+                $row->will_settle = $row->temp_status !== 'FAILED';
+                // a rejected transaction is never settled, so it has no net amount
+                $row->net_amount = ($c && $row->will_settle) ? $c['amount'] : null;
+                if ($c) {
+                    $row->store_discount = $c['store_discount'];
+                    $row->goerone_discount = $c['goerone_discount'];
+                    $row->voucher_discount = $c['voucher_discount'];
+                    $row->goerone_voucher_discount = $c['goerone_voucher_discount'];
+                    $row->pg_fee = $c['pg_fee'];
+                }
+            }
+            unset($row->voucher_net);
+
+            return $row;
+        });
+
+        /* ---------- summary (whole expected set; ignores the status filter so the cards stay stable) ---------- */
+        $sf = $f;
+        unset($sf['status']);
+        $summary = [];
+        foreach (['pending', 'failed', 'success', 'none'] as $k) {
+            $summary[$k] = ['count' => 0, 'amount' => '0.00', 'net' => '0.00'];
+        }
+        $summary['voucher'] = ['count' => 0, 'amount' => '0.00', 'net' => '0.00'];
+
+        $counts = DB::query()
+            ->fromSub(
+                $this->expectedRedemptionBase($agencyId, $storeId, $sf, $today)
+                    ->selectRaw("({$statusSql}) AS temp_status")
+                    ->addSelect('redemption.order_amount'),
+                'd'
+            )
+            ->selectRaw('d.temp_status, COUNT(*) AS cnt, COALESCE(SUM(d.order_amount), 0) AS amt')
+            ->groupBy('d.temp_status')
+            ->get();
+        foreach ($counts as $c) {
+            $k = strtolower($c->temp_status);
+            if (isset($summary[$k])) {
+                $summary[$k]['count'] = (int) $c->cnt;
+                $summary[$k]['amount'] = self::dec($c->amt);
+            }
+        }
+
+        // net amount per status, calculated in chunks with the same formula as generation (FAILED: never settles, no net)
+        $this->expectedRedemptionBase($agencyId, $storeId, $sf, $today)
+            ->select('redemption.*')
+            ->selectRaw("({$statusSql}) AS temp_status")
+            ->orderBy('redemption.redemption_id')
+            ->chunk(1000, function ($rows) use (&$summary) {
+                $vd = $this->voucherDiscounts($rows);
+                foreach ($rows as $r) {
+                    $key = self::refKey($r->referneceNo);
+                    $c = self::calculateRedemption($r, $vd[$key]['store'] ?? '0.00', $vd[$key]['goerone'] ?? '0.00');
+                    unset($vd[$key]);
+                    $k = strtolower($r->temp_status);
+                    if ($k !== 'failed' && isset($summary[$k])) {
+                        $summary[$k]['net'] = bcadd($summary[$k]['net'], $c['amount'], 2);
+                    }
+                }
+            });
+
+        $v = $this->expectedVoucherBase($agencyId, $storeId, $sf, $today)
+            ->selectRaw('COUNT(*) AS cnt, COALESCE(SUM(vl.face_value), 0) AS amt, COALESCE(SUM(vl.store_payable), 0) AS net')
+            ->first();
+        $summary['voucher'] = ['count' => (int) ($v->cnt ?? 0), 'amount' => self::dec($v->amt ?? 0), 'net' => self::dec($v->net ?? 0)];
+
+        // what the next runs are expected to settle: everything except pending (held) and failed (rejected)
+        $summary['expected_net'] = bcadd(bcadd($summary['success']['net'], $summary['none']['net'], 2), $summary['voucher']['net'], 2);
+        $summary['expected_count'] = $summary['success']['count'] + $summary['none']['count'] + $summary['voucher']['count'];
+
+        $noDay = $this->expectedRedemptionBase($agencyId, $storeId, $sf, $today)
+            ->whereRaw('NOT '.$hasDay)->count()
+            + $this->expectedVoucherBase($agencyId, $storeId, $sf, $today)->whereRaw('NOT '.$hasDay)->count();
+        $summary['no_settlement_day'] = $noDay;
+
+        $next = [
+            $this->expectedRedemptionBase($agencyId, $storeId, $sf, $today)->whereRaw($hasDay)
+                ->whereRaw("NOT EXISTS (SELECT 1 FROM reward_wallet_temp t WHERE t.redemption_id = redemption.redemption_id AND t.status = 'FAILED')")
+                ->whereRaw('DATE_ADD(DATE(redemption.redemption_date), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY) >= ?', [$today])
+                ->selectRaw('MIN(DATE_ADD(DATE(redemption.redemption_date), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY)) AS d')->value('d'),
+            $this->expectedVoucherBase($agencyId, $storeId, $sf, $today)->whereRaw($hasDay)
+                ->whereRaw('DATE_ADD(DATE(vl.paid_at), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY) >= ?', [$today])
+                ->selectRaw('MIN(DATE_ADD(DATE(vl.paid_at), INTERVAL CAST(stores.settlement_day AS UNSIGNED) DAY)) AS d')->value('d'),
+        ];
+        $next = array_filter($next);
+        $summary['next_expected_on'] = $next ? min($next) : null;
+
+        return ['data' => $list, 'summary' => $summary];
+    }
+
+    /* ------------------------------------------------------------------
      * PAYMENT  (full, partial and bulk all go through pay())
      * ------------------------------------------------------------------ */
 
