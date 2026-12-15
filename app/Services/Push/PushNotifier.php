@@ -17,9 +17,9 @@ use Illuminate\Support\Facades\Log;
  * Never throws and never delays the API response: the push goes out after
  * the DB commit and after the HTTP response has been sent.
  *
- * Sound: "payment_received" (a customer paid the store) uses the special
- * payment sound + the partner app's "goerone_payments" channel; everything
- * else uses the phone's default sound.
+ * Sound: "payment_received" (a customer paid the store) plays the payment sound
+ * each partner-app phone picked (PushDeviceToken::SOUNDS, default: chime);
+ * everything else uses the phone's default sound.
  */
 class PushNotifier
 {
@@ -79,17 +79,30 @@ class PushNotifier
      * Push to the devices of many owners (e.g. admin broadcast to stores).
      * @return int devices reached
      */
-    public static function toOwners(string $ownerType, array $ownerIds, string $title, string $body, array $data = [], bool $payment = false, ?string $collapse = null): int
+    public static function toOwners(string $ownerType, array $ownerIds, string $title, string $body, array $data = [], bool $payment = false, ?string $collapse = null, ?string $image = null): int
     {
         $app = PushDeviceToken::APP_FOR[$ownerType] ?? null;
         $fcm = app(FcmClient::class);
         if (!$app || !$ownerIds || !$fcm->enabled()) return 0;
 
-        $tokens = PushDeviceToken::where('owner_type', $ownerType)->where('app', $app)
-            ->whereIn('owner_id', array_unique($ownerIds))->pluck('token')->all();
+        // token => chosen payment sound (only payment pushes care; others ignore it)
+        $withSound = $payment && PushDeviceToken::hasSound();
+        $tokens = [];
+        foreach (array_chunk(array_values(array_unique($ownerIds)), 1000) as $chunk) {   // big customer lists
+            $q = PushDeviceToken::where('owner_type', $ownerType)->where('app', $app)->whereIn('owner_id', $chunk);
+            $tokens += $withSound ? $q->pluck('sound', 'token')->all() : array_fill_keys($q->pluck('token')->all(), null);
+        }
         if (!$tokens) return 0;
 
-        $results = $fcm->sendMany(self::message($title, $body, $data, $payment, $collapse), $tokens);
+        // one FCM message per sound group (usually just one)
+        $groups = [];
+        foreach ($tokens as $token => $sound) {
+            $groups[isset(PushDeviceToken::SOUNDS[$sound]) ? $sound : 'chime'][] = (string) $token;
+        }
+        $results = [];
+        foreach ($groups as $sound => $list) {
+            $results += $fcm->sendMany(self::message($title, $body, $data, $payment, $collapse, $image, $sound), $list);
+        }
 
         $dead = array_keys(array_filter($results, fn ($r) => $r === FcmClient::INVALID_TOKEN));
         $ok = array_keys(array_filter($results, fn ($r) => $r === FcmClient::OK));
@@ -107,16 +120,18 @@ class PushNotifier
             return;
         }
         app()->terminating(function () use ($fn) {
-            @set_time_limit(120);
+            @set_time_limit(600);   // big customer broadcasts: ~80 phones a second
             try { $fn(); } catch (\Throwable $e) { Log::warning('[Push] ' . $e->getMessage()); }
         });
     }
 
     /** FCM v1 message (without token). Data values must be strings. */
-    public static function message(string $title, string $body, array $data, bool $payment, ?string $collapse = null): array
+    public static function message(string $title, string $body, array $data, bool $payment, ?string $collapse = null, ?string $image = null, string $sound = 'chime'): array
     {
         $data = array_map(fn ($v) => (string) $v, array_filter($data, fn ($v) => is_scalar($v)));
         if ($collapse) $data['collapse'] = $collapse;
+        [$payChannel, $payAndroid, $payIos] = PushDeviceToken::SOUNDS[$sound] ?? PushDeviceToken::SOUNDS['chime'];
+        if ($payment) $data['sound'] = $sound;   // the app uses it for the in-app (foreground) notification
 
         $msg = [
             'notification' => ['title' => $title, 'body' => $body],
@@ -124,15 +139,22 @@ class PushNotifier
             'android' => [
                 'priority' => 'HIGH',
                 'notification' => [
-                    'channel_id' => $payment ? self::CHANNEL_PAYMENTS : self::CHANNEL_DEFAULT,
-                    'sound' => $payment ? self::PAYMENT_SOUND_ANDROID : 'default',
+                    'channel_id' => $payment ? $payChannel : self::CHANNEL_DEFAULT,
+                    'sound' => $payment ? $payAndroid : 'default',
                 ],
             ],
             'apns' => [
                 'headers' => ['apns-priority' => '10'],
-                'payload' => ['aps' => ['sound' => $payment ? self::PAYMENT_SOUND_IOS : 'default']],
+                'payload' => ['aps' => ['sound' => $payment ? $payIos : 'default']],
             ],
         ];
+        if ($image) {
+            // big picture in the tray (Android shows it as is; iOS needs a notification service extension)
+            $msg['notification']['image'] = $image;
+            $msg['android']['notification']['image'] = $image;
+            $msg['apns']['payload']['aps']['mutable-content'] = 1;
+            $msg['apns']['fcm_options'] = ['image' => $image];
+        }
         if ($collapse) {
             $msg['android']['notification']['tag'] = $collapse;          // replaces the previous one in the tray
             $msg['apns']['headers']['apns-collapse-id'] = $collapse;
