@@ -21,12 +21,12 @@ use Illuminate\Support\Str;
 class StoreStaffAccess
 {
     /** Paths (relative to /api) every signed-in staff member may call. */
-    private const ALWAYS = ['logout', 'store/logout', 'store-staff/me'];
+    private const ALWAYS = ['logout', 'store/logout', 'store-staff/me', 'push/unregister'];
 
     /** permission key => path patterns (Str::is wildcards). Anything not listed here is admin-only. */
     private const MAP = [
         'dashboard' => ['store-staff/payments'],
-        'notifications' => ['notifications', 'notifications/*'],
+        'notifications' => ['notifications', 'notifications/*', 'push/register', 'push/test'],
         'cash_accept' => ['loyalty/validate-customer', 'loyalty/redeem', 'sms/sendotp', 'sms/verifyotp'],
         'create_bill' => ['voucher/voucher-validate', 'voucher/voucher-redemption'],
         'support' => ['support/options', 'support/rm', 'support/dashboard', 'support/tickets', 'support/tickets/*'],
