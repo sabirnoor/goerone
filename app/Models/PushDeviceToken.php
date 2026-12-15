@@ -18,7 +18,7 @@ class PushDeviceToken extends Model
 
     /**
      * Payment sounds a partner-app phone can choose (column `sound`; null = chime).
-     * key => [android channel id, android raw sound, iOS sound file]. The app creates
+     * key => [android channel id, android raw sound (null = silent, the app speaks), iOS sound file]. The app creates
      * one channel per sound (Android cannot change a channel's sound later).
      */
     public const SOUNDS = [
@@ -27,6 +27,10 @@ class PushDeviceToken extends Model
         'coins'   => ['goerone_pay_coins',   'pay_coins',        'pay_coins.caf'],
         'bell'    => ['goerone_pay_bell',    'pay_bell',         'pay_bell.caf'],
         'default' => ['goerone_pay_default', 'default',          'default'],
+        // voice: the partner app says "You received ₹500" / "आपको ₹500 प्राप्त हुए" (silent channel on
+        // Android, the app speaks; iPhone with the app closed plays the chime)
+        'voice_en' => ['goerone_pay_voice',  null,               'payment_received.caf'],
+        'voice_hi' => ['goerone_pay_voice',  null,               'payment_received.caf'],
     ];
 
     /** False until the `sound` column is added on this server (push keeps working without it). */

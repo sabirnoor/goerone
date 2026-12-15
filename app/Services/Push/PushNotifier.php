@@ -32,7 +32,7 @@ class PushNotifier
     public const PAYMENT_SOUND_IOS = 'payment_received.caf';
 
     /** Payload keys the app may use to open the right screen. */
-    private const DATA_KEYS = ['ref', 'redemption_id', 'ticket_id', 'ticket_no', 'card_id'];
+    private const DATA_KEYS = ['ref', 'redemption_id', 'ticket_id', 'ticket_no', 'card_id', 'amount'];   // amount: partner app speaks it (voice alert)
 
     // ------------------------------------------------------------------ bell -> push
 
@@ -148,6 +148,8 @@ class PushNotifier
                 'payload' => ['aps' => ['sound' => $payment ? $payIos : 'default']],
             ],
         ];
+        // voice alert: silent channel, the app speaks the amount instead of a sound file
+        if ($payment && $payAndroid === null) unset($msg['android']['notification']['sound']);
         if ($image) {
             // big picture in the tray (Android shows it as is; iOS needs a notification service extension)
             $msg['notification']['image'] = $image;

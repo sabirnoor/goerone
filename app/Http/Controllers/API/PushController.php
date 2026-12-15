@@ -96,7 +96,7 @@ class PushController extends Controller
         $sent = PushNotifier::toOwners($owner[0], [$owner[1]],
             $payment ? 'Payment received' : 'Test notification',
             $payment ? '₹1.00 received from Test Customer (Ref TEST).' : 'Push notifications are working on this phone.',
-            ['type' => $payment ? 'payment_received' : 'test'], $payment);
+            $payment ? ['type' => 'payment_received', 'amount' => '1'] : ['type' => 'test'], $payment);
 
         return $sent > 0
             ? $this->ok("Sent to {$sent} device(s).", ['devices' => $sent])
