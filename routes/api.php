@@ -207,6 +207,7 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
 
     Route::post('store-settlements/my-list', [StoreSettlementController::class, 'storeIndex']); // NEW
     Route::post('store-settlements/my-due', [StoreSettlementController::class, 'storeDueTransactions']);
+    Route::post('store-settlements/my-expected', [StoreSettlementController::class, 'storeExpectedTransactions']);
     Route::post('store-settlements/my-show/{id}', [StoreSettlementController::class, 'storeShow'])->whereNumber('id');
 
     Route::prefix('store-staff')->group(function () {
@@ -362,6 +363,7 @@ Route::middleware('apiKey')->group(function () {
         Route::post('/list', [StoreSettlementController::class, 'index']);
         Route::post('/summary', [StoreSettlementController::class, 'summary']);
         Route::post('/due', [StoreSettlementController::class, 'dueTransactions']);
+        Route::post('/expected', [StoreSettlementController::class, 'expectedTransactions']);
         Route::post('/generate', [StoreSettlementController::class, 'generate']);
         Route::post('/bulk-paid', [StoreSettlementController::class, 'bulkPaid']);
         // id routes after, numeric only
