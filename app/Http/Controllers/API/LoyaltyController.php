@@ -1007,7 +1007,7 @@ class LoyaltyController extends Controller
                                     'PlanType' => 10,
                                     'redemption_id' => $redemption_id,
                                     'ReferenceNo' => $request->ref ?? '',
-                                    'description' => 'Earn on Redeem Vendor ID - '.$stores_id,
+                                    'description' => 'Earn on Redeem - '.($storeData->store_name ?? 'Store'),
                                 ];
                                 $this->rewardService->addPointsTemp($RewardInsert);
                             }
