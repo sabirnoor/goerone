@@ -1052,3 +1052,7 @@ CREATE TABLE IF NOT EXISTS `push_device_tokens` (
     KEY `push_device_tokens_owner_type_owner_id_index` (`owner_type`, `owner_id`)
 
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+
+-- 2026-12-15  partner app: payment sound chosen per phone (null = chime)
+ALTER TABLE `push_device_tokens` ADD COLUMN `sound` VARCHAR(20) NULL DEFAULT NULL AFTER `platform`;
