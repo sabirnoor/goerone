@@ -16,6 +16,8 @@ class CustomerVoucherResource extends JsonResource
             'voucher_code' => $this->voucher_code,
             'order_no' => $this->order?->order_no,
             'voucher_id' => $this->voucher_id,
+            'service_id' => $this->resource->requiredServiceId(),
+            'service_name' => $snap['service_name'] ?? null,
             'voucher_name' => $item?->voucher_name ?? $this->voucher?->voucher_name,
             'is_welcome' => (bool) $this->voucher?->is_welcome,
             'face_value' => $this->faceValue(),

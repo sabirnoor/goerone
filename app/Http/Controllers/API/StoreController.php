@@ -18,6 +18,7 @@ use Illuminate\Validation\Rule;
 use App\Http\Controllers\API\AuthController;
 use App\Helpers\Helper;
 use App\Models\StorePayment;
+use App\Models\ServiceMaster;
 use App\Models\User;
 use App\Models\VendorCategory;
 use App\Services\VendorMasterService;
@@ -1125,13 +1126,25 @@ class StoreController extends Controller
     {
         $data = $request->validate([
             'store_id' => 'required|exists:stores,id',
-            'amount'   => 'required|numeric|min:1',
+            'amount'   => 'required|integer|min:1',
             'reference'   => 'required',
-        ]);
+        ], ['amount.integer' => 'Enter a whole-rupee bill amount.']);
 
         $now = now();
 
+        $service = null;
+        if ($request->filled('service_id')) {
+            $store = $request->user();
+            abort_unless($store instanceof Store && (int) $store->id === (int) $data['store_id'], 403);
+            $request->validate([
+                'service_id' => 'integer|min:1',
+                'reference' => 'string|unique:store_payments,reference',
+            ]);
+            $service = ServiceMaster::billOptions($store)->findOrFail($request->service_id);
+        }
+
         $payment = StorePayment::create([
+            'service_id' => $service?->id,
             'AgencyID'        => $request->user()->AgencyID,
             'UserSysId'        => $request->user()->id,
             'store_id'        => $data['store_id'],
@@ -1141,6 +1154,10 @@ class StoreController extends Controller
             'qr_generated_at' => $now,
             'expires_at'      => $now->copy()->addMinutes(5),
         ]);
+
+        if ($service) {
+            $payment->service_name = $service->service_name;
+        }
 
         $qrPayload = [
             'sid' => $payment->store_id,
@@ -1182,6 +1199,10 @@ class StoreController extends Controller
                 );
             }
 
+            if ($payment->service_id && $payment->customer_id && (int) $payment->customer_id !== (int) $request->user()->id) {
+                return response()->json(['message' => 'Another customer has started this service bill.'], 409);
+            }
+
             $payment->update([
                 'status'       => 'initiated',
                 'customer_id'       => $request->user()->id,
@@ -1197,6 +1218,9 @@ class StoreController extends Controller
                 'status'  => ['success' => true, 'httpStatus' => 200],
                 'reference' => $payment->reference,
                 'amount'    => $payment->amount,
+                'store_id' => $payment->store_id,
+                'service_id' => $payment->service_id,
+                'service_name' => $payment->service_id ? $payment->serviceMaster?->service_name : null,
                 // 'redirect_url' => $gatewayUrl,
             ]);
         });

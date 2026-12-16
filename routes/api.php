@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\API\ServiceMasterController;
+
 use App\Http\Controllers\API\AuthController;
 use App\Http\Controllers\API\EarningController;
 use App\Http\Controllers\API\LoyaltyController;
@@ -117,6 +119,13 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
         // admin
         Route::post('/membership-invites', [MembershipController::class, 'inviteList']);
         Route::post('/membership-invites/{id}/review', [MembershipController::class, 'reviewInvite']);
+    });
+
+    Route::prefix('service-master')->group(function () {
+        Route::post('list', [ServiceMasterController::class, 'index']);
+        Route::post('save', [ServiceMasterController::class, 'save']);
+        Route::post('status', [ServiceMasterController::class, 'status']);
+        Route::get('active', [ServiceMasterController::class, 'active']);
     });
 
     Route::prefix('voucher')->group(function () {

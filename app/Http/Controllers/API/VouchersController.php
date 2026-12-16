@@ -9,6 +9,8 @@ use App\Models\CustomerVoucher;
 use App\Models\incorporation_details;
 use App\Models\RewardWallet;
 use App\Models\Store;
+use App\Models\ServiceMaster;
+use App\Services\Voucher\ServiceBillRule;
 use App\Models\VoucherOrder;
 use App\Models\Vouchers;
 use App\Services\EmailService;
@@ -56,6 +58,7 @@ class VouchersController extends Controller
             $isWelcome = (int) ($request->user()->UserType ?? 0) === 1 && $request->boolean('is_welcome');
 
             $validator = Validator::make($request->all(), [
+                'service_id' => $isWelcome ? 'prohibited' : 'nullable|integer|min:1',
                 'funded_by' => 'nullable|in:0,1',
                 'stores_id' => 'required',
                 'customer_type' => 'nullable|integer',
@@ -190,18 +193,32 @@ class VouchersController extends Controller
                     $createdByStore = $isAgency ? null : $user->id;
                     $approvalRequired = ! $isAgency;
 
+                    $serviceId = $request->filled('service_id') ? (int) $request->service_id : null;
+                    if ($serviceId) {
+                        $service = ServiceMaster::where('AgencyID', $AgencyID)->find($serviceId);
+                        if (! $service || (! $service->status && ! Vouchers::where('AgencyID', $AgencyID)
+                            ->where('service_id', $serviceId)->whereKey($request->id)->exists())) {
+                            throw new \DomainException('Select an active service.');
+                        }
+                    }
+
                     if ($request->stores_id) {
                         $voucher_id = isset($request->id) ? $request->id : 0;
                         // a welcome voucher is a single row without a store
                         $stores_ids = $isWelcome ? [['id' => null]] : json_decode($request->stores_id, 1);
                         if (count($stores_ids) > 0) {
                             foreach ($stores_ids as $vl) {
+                                if ($serviceId && ((! $isAgency && (! ($user instanceof Store) || (int) $vl['id'] !== (int) $user->id))
+                                    || ! Store::where('AgencyID', $AgencyID)->whereKey($vl['id'])->exists())) {
+                                    throw new \DomainException('Invalid store for this service voucher.');
+                                }
                                 $exists = false;
                                 if ($voucher_id == 0) {
                                     $exists = Vouchers::where('AgencyID', $AgencyID)->where('store_id', $vl['id'])->where('voucher_name', $request->voucher_name)->exists();
                                 }
                                 $dataSet = [
                                     'store_id' => $vl['id'],
+                                    'service_id' => $serviceId,
                                     'customer_type' => $request->customer_type,
                                     'redemption_type' => (int) $request->redemption_type,
                                     // discount split removed: customer always gets the full purchase discount
@@ -277,6 +294,12 @@ class VouchersController extends Controller
                                     })->first();
 
                                     if ($row) {
+                                        if ($row->service_id && ! $isAgency && (! ($user instanceof Store) || (int) $row->store_id !== (int) $user->id)) {
+                                            throw new \DomainException('Invalid store for this service voucher.');
+                                        }
+                                        if ($row->service_id && ! $request->has('service_id') && ! $isWelcome) {
+                                            unset($dataSet['service_id']);
+                                        }
                                         // a bought voucher can only be switched off; welcome codes keep their own value
                                         if (! $row->is_welcome && CustomerVoucher::where('voucher_id', $row->id)->exists()) {
                                             if ((int) $request->is_active === 0) {
@@ -600,6 +623,15 @@ class VouchersController extends Controller
                 }
 
                 // 2. Mandatory store check
+                try {
+                    ServiceBillRule::check($voucher, $authUser->id, $ownStoreId, $isStoreUser ? null : $request->input('bill_ref'));
+                } catch (\App\Exceptions\VoucherException $e) {
+                    return response()->json([
+                        'status' => ['success' => false, 'httpStatus' => 422],
+                        'message' => $e->getMessage(),
+                    ], 422);
+                }
+
                 if (! $voucher->is_welcome && (int) $voucher->voucher_store_id !== (int) $store_id) {
                     return response()->json([
                         'status' => [

@@ -1056,3 +1056,33 @@ CREATE TABLE IF NOT EXISTS `push_device_tokens` (
 
 -- 2026-12-15  partner app: payment sound chosen per phone (null = chime)
 ALTER TABLE `push_device_tokens` ADD COLUMN `sound` VARCHAR(20) NULL DEFAULT NULL AFTER `platform`;
+
+
+CREATE TABLE service_masters (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    AgencyID BIGINT UNSIGNED NOT NULL,
+    service_name VARCHAR(100) NOT NULL,
+    service_code VARCHAR(40) NOT NULL,
+    status TINYINT(1) NOT NULL DEFAULT 1,
+    created_by BIGINT UNSIGNED NOT NULL,
+    updated_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NULL DEFAULT NULL,
+    updated_at TIMESTAMP NULL DEFAULT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uq_service_agency_code (AgencyID, service_code),
+    UNIQUE KEY uq_service_agency_name (AgencyID, service_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Existing vouchers and bills retain NULL (general use).
+ALTER TABLE vouchers
+    ADD COLUMN service_id BIGINT UNSIGNED NULL DEFAULT NULL,
+    ADD INDEX idx_vouchers_service_id (service_id),
+    ADD CONSTRAINT fk_vouchers_service_master FOREIGN KEY (service_id)
+        REFERENCES service_masters (id) ON DELETE RESTRICT;
+
+ALTER TABLE store_payments
+    ADD COLUMN service_id BIGINT UNSIGNED NULL DEFAULT NULL,
+    ADD INDEX idx_store_payments_service_id (service_id),
+    ADD CONSTRAINT fk_store_payments_service_master FOREIGN KEY (service_id)
+        REFERENCES service_masters (id) ON DELETE RESTRICT;
+

@@ -17,7 +17,7 @@ class VoucherRedeemService
      *
      * @throws VoucherException
      */
-    public function validate(User $user, string $voucherCode, float $orderAmount, int $store_id, ?string $customerType = null, ?float $billAmount = null): array
+    public function validate(User $user, string $voucherCode, float $orderAmount, int $store_id, ?string $customerType = null, ?float $billAmount = null, ?string $billRef = null): array
     {
         $AgencyID = $user->UserType == 1 ? $user->id : $user->AgencyID;
         $voucher = CustomerVoucher::with('orderItem')
@@ -33,6 +33,7 @@ class VoucherRedeemService
             throw new VoucherException('Invalid voucher code.');
         }
 
+        ServiceBillRule::check($voucher, $user->id, $store_id, $billRef, $billAmount);
         $this->assertUsable($voucher, $user, $orderAmount, $customerType, $billAmount);
 
         $discount = $this->computeDiscount($voucher, $orderAmount);
@@ -68,6 +69,10 @@ class VoucherRedeemService
 
             if (! $voucher) {
                 throw new VoucherException('Invalid voucher code.');
+            }
+
+            if ($voucher->requiredServiceId()) {
+                ServiceBillRule::check($voucher, $user->id, $voucher->voucher->store_id, $bookingRef, $orderAmount, true);
             }
 
             // Re-check inside the lock — state may have changed since validate()

@@ -12,12 +12,18 @@ class Vouchers extends Model
 {
     use HasFactory;
 
+    public function serviceMaster()
+    {
+        return $this->belongsTo(ServiceMaster::class, 'service_id');
+    }
+
     protected $table = 'vouchers';
 
     /**
      * The attributes that are mass assignable.
      */
     protected $fillable = [
+        'service_id',
         'voucher_name',
         'voucher_price',
         'AgencyID',
@@ -211,6 +217,8 @@ class Vouchers extends Model
             'vouchers.AgencyID',
             'vouchers.UserSysId',
             'vouchers.store_id',
+            'vouchers.service_id',
+            DB::raw('(SELECT service_name FROM service_masters WHERE service_masters.id = vouchers.service_id) as service_name'),
             'vouchers.no_of_voucher',
             'vouchers.customer_type',
             'vouchers.discount_type',
@@ -343,6 +351,8 @@ class Vouchers extends Model
             'vouchers.AgencyID',
             'vouchers.UserSysId',
             'vouchers.store_id',
+            'vouchers.service_id',
+            DB::raw('(SELECT service_name FROM service_masters WHERE service_masters.id = vouchers.service_id) as service_name'),
             'vouchers.no_of_voucher',
             'vouchers.customer_type',
             'vouchers.discount_type',
@@ -434,6 +444,8 @@ class Vouchers extends Model
             'vouchers.voucher_name',
             'vouchers.voucher_price',
             'vouchers.store_id',
+            'vouchers.service_id',
+            DB::raw('(SELECT service_name FROM service_masters WHERE service_masters.id = vouchers.service_id) as service_name'),
             'vouchers.no_of_voucher',
             'vouchers.customer_type',
             'vouchers.discount_type',

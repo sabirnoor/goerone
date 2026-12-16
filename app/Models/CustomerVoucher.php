@@ -46,6 +46,15 @@ class CustomerVoucher extends Model
         ]);
     }
 
+    public function requiredServiceId(): ?int
+    {
+        $snapshot = $this->orderItem?->voucher_snapshot ?? [];
+
+        return array_key_exists('service_id', $snapshot)
+            ? $snapshot['service_id']
+            : $this->voucher?->service_id;
+    }
+
     public function orderItem()
     {
         return $this->belongsTo(VoucherOrderItem::class, 'voucher_order_item_id')->with('voucher');

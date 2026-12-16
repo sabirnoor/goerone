@@ -673,7 +673,7 @@ class LoyaltyController extends Controller
             }
 
             if (! empty($voucher_code)) {
-                $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $accessToken->tokenable_id, null, (float) $request->order_amount);
+                $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $accessToken->tokenable_id, null, (float) $request->order_amount, $referneceNo);
             }
 
             $request->merge(['discount' => $discount]);
@@ -840,7 +840,7 @@ class LoyaltyController extends Controller
                         // voucher comes off first, coins apply on what is left
                         $redm = [];
                         if (! empty($voucher_code)) {
-                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null, (float) $request->order_amount);
+                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null, (float) $request->order_amount, $referneceNo);
                             $redm = app(VoucherRedeemService::class)->redeem(
                                 $user,
                                 $voucher_code,

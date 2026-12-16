@@ -148,7 +148,10 @@ class VoucherPurchaseService
                     'comission_type'    => $v->comission_type,
                     'comission_value'   => $v->comission_value,
                     'commission_amount' => VoucherSettlementLedger::commissionFor($v, (int) $l['qty'], $l['line']),
-                    'voucher_snapshot' => $v->only([
+                    'voucher_snapshot' => [
+                        'service_id' => $v->service_id,
+                        'service_name' => $v->service_id ? $v->serviceMaster?->service_name : null,
+                    ] + $v->only([
                         'customer_type',
                         'discount_type',
                         'discount_value',

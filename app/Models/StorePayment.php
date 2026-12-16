@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 class StorePayment extends Model
 {
     protected $fillable = [
+        'service_id',
         'store_id',
         'AgencyID',
         'UserSysId',
@@ -23,6 +24,11 @@ class StorePayment extends Model
         'initiated_at',
         'paid_at',
     ];
+
+    public function serviceMaster()
+    {
+        return $this->belongsTo(ServiceMaster::class, 'service_id');
+    }
 
     protected $casts = [
         'gateway_response' => 'array',
