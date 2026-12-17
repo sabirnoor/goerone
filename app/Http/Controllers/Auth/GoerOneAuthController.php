@@ -486,7 +486,7 @@ class GoerOneAuthController extends Controller
                 'string',
                 'size:8',
                 Rule::exists(incorporation_details::class, 'referral_code')
-                    ->where(fn($q) => $q->where('AgencyID', $AgencyID))
+                    ->where(incorporation_details::goerOneReferralScope($AgencyID))
             ],
             'mobile' => [
                 'required',
@@ -521,16 +521,14 @@ class GoerOneAuthController extends Controller
             ]);
         }
 
-        $referralCode = Str::upper(Str::random(8));
-        $referral_code = isset($request->referral_code) ? $request->referral_code : '';
-        $referral_user_id = !empty($referral_code) ? incorporation_details::where('AgencyID', $AgencyID)->where('referral_code', $referral_code)->value('UserSysId') : null;
         try {
             $AgencyID = ($request->user()->UserType == 1) ? $request->user()->id : $request->user()->AgencyID;
             $leadsource = (int)$request->leadsource ?? 14;
 
             $referralCode = Str::upper(Str::random(8));
             $referral_code = isset($request->referral_code) ? $request->referral_code : '';
-            $referral_user_id = !empty($referral_code) ? incorporation_details::where('AgencyID', $AgencyID)->where('referral_code', $referral_code)->value('UserSysId') : null;
+            $referral_user_id = $referral_code !== '' ? incorporation_details::where(incorporation_details::goerOneReferralScope($AgencyID))
+                ->where('referral_code', $referral_code)->value('UserSysId') : null;
             $referral_earning = 0;
             $name = explode(' ', ($request->name ?? ''));
             $insertGetId = User::insertGetId([

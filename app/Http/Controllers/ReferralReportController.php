@@ -33,6 +33,7 @@ class ReferralReportController extends Controller
             ->leftJoinSub($members, 'member', 'member.user_id', '=', 'friend.id')
             ->where('d.AgencyID', $agency)->where('friend.AgencyID', $agency)
             ->where('inviter.AgencyID', $agency)->whereColumn('friend.id', '<>', 'inviter.id')
+            ->where('inviter.GoerOne', 1)->where('friend.GoerOne', 1)
             ->whereIn('friend.UserType', [0, 2]);
     }
 
@@ -49,6 +50,7 @@ class ReferralReportController extends Controller
     {
         $user = $request->user();
         abort_unless($user instanceof User && in_array((int) $user->UserType, [0, 2], true), 403);
+        abort_unless((int) $user->GoerOne === 1, 403, 'GoerOne login required for referrals.');
         $agency = $this->agencyId($user);
         $query = $this->referrals($agency)->where('inviter.id', $user->id);
 

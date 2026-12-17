@@ -3,6 +3,8 @@
 namespace Tests\Feature;
 
 use App\Models\User;
+use App\Models\incorporation_details;
+use Illuminate\Validation\Rule;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -19,7 +21,7 @@ class ReferralReportTest extends TestCase
         DB::statement('CREATE TABLE loyalty_card (card_id INTEGER, program_id INTEGER)');
         DB::statement('CREATE TABLE loyalty_program (program_id INTEGER, program_name, referral_coin, max_referral_account, is_active, referral_earn_type)');
         DB::statement('CREATE TABLE reward_wallet (AgencyID INTEGER, payee_id INTEGER, payer_id INTEGER, PlanType INTEGER, type, status, ReferenceNo, points, created_at)');
-        DB::statement('CREATE TABLE users (id INTEGER, AgencyID INTEGER, UserType INTEGER, name, fname, lname, mobile, created_at)');
+        DB::statement('CREATE TABLE users (id INTEGER, AgencyID INTEGER, UserType INTEGER, name, fname, lname, mobile, created_at, GoerOne INTEGER DEFAULT 1)');
         DB::statement('CREATE TABLE incorporation_details (AgencyID INTEGER, UserSysId INTEGER, referral_user_id INTEGER, referral_code TEXT)');
         DB::statement('CREATE TABLE user_card (AgencyID INTEGER, user_id INTEGER, card_id INTEGER, activation_date TEXT)');
         DB::statement("INSERT INTO users (id,AgencyID,UserType,name,created_at) VALUES
@@ -33,7 +35,32 @@ class ReferralReportTest extends TestCase
 
     private function loginAs(int $id, int $type): void
     {
-        Sanctum::actingAs((new User)->forceFill(['id' => $id, 'AgencyID' => 7, 'UserType' => $type]));
+        Sanctum::actingAs((new User)->forceFill(['id' => $id, 'AgencyID' => 7, 'UserType' => $type,
+            'GoerOne' => DB::table('users')->where('id', $id)->value('GoerOne')]));
+    }
+
+    public function test_registration_code_requires_a_goerone_referrer_in_the_same_agency(): void
+    {
+        $valid = fn ($agency) => validator(['code' => 'MYCODE12'], ['code' => [
+            Rule::exists(incorporation_details::class, 'referral_code')
+                ->where(incorporation_details::goerOneReferralScope($agency)),
+        ]])->passes();
+        $this->assertTrue($valid(7));
+        $this->assertFalse($valid(8));
+        DB::table('users')->where('id', 1)->update(['GoerOne' => 0]);
+        $this->assertFalse($valid(7));
+    }
+
+    public function test_ineligible_friends_and_referrers_are_excluded(): void
+    {
+        DB::table('users')->where('id', 2)->update(['GoerOne' => 0]);
+        $this->loginAs(7, 1);
+        $this->postJson('/api/report/referrals', ['period' => 'all'])->assertOk()
+            ->assertJsonPath('data.totals.total', 1)->assertJsonPath('data.rows.data.0.id', 3);
+        $this->loginAs(1, 0);
+        $this->postJson('/api/referrals/summary')->assertJsonPath('data.total', 1);
+        $this->loginAs(2, 2);
+        $this->postJson('/api/referrals/summary')->assertForbidden();
     }
 
     public function test_tracker_matches_only_the_inviting_customers_actual_credits(): void

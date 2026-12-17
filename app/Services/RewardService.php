@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\LoyaltyProgram;
+use App\Models\incorporation_details;
 use App\Models\RewardWallet;
 use App\Models\RewardWalletTemp;
 use Illuminate\Support\Facades\DB;
@@ -18,7 +19,8 @@ class RewardService
             return;
         }
 
-        $accounts = DB::table('incorporation_details')->where('AgencyID', $agency);
+        $accounts = DB::table('incorporation_details')
+            ->where(incorporation_details::goerOneReferralScope($agency));
         $referrer = (int) (clone $accounts)->where('UserSysId', $buyer)
             ->lockForUpdate()->value('referral_user_id');
         if ($referrer <= 0 || $referrer === $buyer) {

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasOne;
+use Illuminate\Support\Facades\DB;
 
 class incorporation_details extends Model
 {
@@ -12,6 +13,13 @@ class incorporation_details extends Model
         '*',
     ];
     protected $with = ['referralUser'];
+
+    public static function goerOneReferralScope(int $agency): \Closure
+    {
+        return fn ($query) => $query->where('AgencyID', $agency)
+            ->whereIn('UserSysId', DB::table('users')->select('id')
+                ->where('AgencyID', $agency)->where('GoerOne', 1));
+    }
 
     public function referralUser(): HasOne
     {

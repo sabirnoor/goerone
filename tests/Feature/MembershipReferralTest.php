@@ -15,6 +15,8 @@ class MembershipReferralTest extends TestCase
         config(['database.default' => 'referral_test', 'database.connections.referral_test' => [
             'driver' => 'sqlite', 'database' => ':memory:',
         ]]);
+        DB::statement('CREATE TABLE users (id INTEGER, AgencyID INTEGER, GoerOne INTEGER)');
+        DB::statement('INSERT INTO users VALUES (1,7,1),(2,7,1),(3,7,1),(4,7,1),(5,7,1),(6,7,1),(8,9,1)');
         DB::statement('CREATE TABLE incorporation_details (AgencyID, UserSysId, referral_user_id)');
         DB::statement('INSERT INTO incorporation_details VALUES (7,1,NULL),(7,2,1),(7,3,1),(7,4,1),(7,5,5),(7,6,8),(9,8,NULL)');
         DB::statement('CREATE TABLE user_card (AgencyID, user_id, status)');
@@ -41,6 +43,19 @@ class MembershipReferralTest extends TestCase
         $this->assertSame([37, 37], DB::table('reward_wallet')->pluck('points')->all());
         $this->purchase(4, 1, 1, 11);
         $this->assertSame(74, DB::table('reward_wallet')->where('payee_id', 1)->sum('points'));
+    }
+
+    public function test_both_users_must_be_goerone_users_in_either_mode(): void
+    {
+        foreach ([[0, 1], [1, 0], [0, 0], [null, 1], [1, null]] as [$inviter, $friend]) {
+            DB::table('users')->where('id', 1)->update(['GoerOne' => $inviter]);
+            DB::table('users')->where('id', 2)->update(['GoerOne' => $friend]);
+            $this->purchase(2, 1);
+            $this->purchase(2, 2);
+            $this->assertSame(0, DB::table('reward_wallet')->count());
+        }
+        $this->purchase(3, 2);
+        $this->assertSame([1, 3], DB::table('reward_wallet')->pluck('payee_id')->all());
     }
 
     public function test_unlimited_referrer_only_and_repeat_purchase(): void
