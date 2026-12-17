@@ -531,6 +531,9 @@ class LoyaltyController extends Controller
                     $checkExist = LoyaltyUserCard::where('AgencyID', $user->AgencyID)
                         ->where('user_id', $user->id)->where('card_id', $card_id)->first();
                     if (empty($checkExist)) {
+                        $this->rewardService->creditMembershipReferral(
+                            $AgencyID, $UserSysId, $user->id, $LoyaltyProgram
+                        );
                         LoyaltyUserCard::where('AgencyID', $user->AgencyID)->where('user_id', $user->id)->update(['status' => 'inactive']);
                         $AddCard = LoyaltyUserCard::insertGetId($CreateData);
                     }
@@ -540,21 +543,6 @@ class LoyaltyController extends Controller
                     $updateData['VIPAgency'] = 1;
                     $updateData['updated_at'] = date('Y-m-d H:i:s');
                     incorporation_details::where('UserSysId', $UserSysId)->where('AgencyID', $AgencyID)->update($updateData);
-                    $referral_earning = isset($user->details->referralUser->referral_earning) ? $user->details->referralUser->referral_earning : 0;
-                    if (! empty($user->details->referral_user_id) && $user->details->referral_user_id > 0 && $referral_earning > 0) {
-                        $walletInsert = [
-                            'payer_id' => $AgencyID,
-                            'payee_id' => $user->details->referral_user_id,
-                            'points' => round($referral_earning, 2),
-                            'RewardMode' => 'Earn',
-                            'description' => 'Referral Earning',
-                            'currency' => 'INR',
-                        ];
-                        $walletInsert['AgencyID'] = $AgencyID;
-                        $walletInsert['UserSysId'] = $UserSysId;
-                        $walletInsert['PlanType'] = 11;
-                        $this->rewardService->addPoints($walletInsert);
-                    }
                     if ($welcome_coin > 0) {
                         $RewardInsert = [
                             'AgencyID' => $AgencyID,

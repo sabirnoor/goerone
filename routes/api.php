@@ -29,6 +29,7 @@ use App\Http\Controllers\Payment\IndexController;
 use App\Http\Controllers\Payment\ScanPayController;
 use App\Http\Controllers\PerformanceReportController;
 use App\Http\Controllers\ReportController;
+use App\Http\Controllers\ReferralReportController;
 use App\Http\Controllers\StoreSettlementController;
 use App\Http\Controllers\VoucherCartController;
 use App\Http\Controllers\VoucherCheckoutController;
@@ -188,7 +189,9 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
     Route::post('/wallet/balance', [WalletController::class, 'getWalletBalance']);
     Route::post('/pan-verify', [PanController::class, 'panverify']);
 
+    Route::post('referrals/summary', [ReferralReportController::class, 'summary']);
     Route::prefix('report')->group(function () {
+        Route::post('referrals', [ReferralReportController::class, 'report']);
         // Paid members by tier
         Route::post('paid-members-tier', [ReportController::class, 'paidMembersByTier']);
         Route::post('paid-members-tier/members', [ReportController::class, 'paidMembersList']);

@@ -265,11 +265,7 @@ class AuthController extends Controller
                 $referralCode = Str::upper(Str::random(8));
                 $referral_code = isset($request->referral_code) ? $request->referral_code : '';
                 $referral_user_id = !empty($referral_code) ? incorporation_details::where('AgencyID', $AgencyID)->where('referral_code', $referral_code)->value('UserSysId') : null;
-                if ($AgencyID == 97) {
-                    $referral_earning = 50;
-                } else {
-                    $referral_earning = 0;
-                }
+                $referral_earning = 0;
                 $insertGetId = User::insertGetId([
                     'AgencyID' => $AgencyID,
                     'UserSysId' => $request->user()->id,
