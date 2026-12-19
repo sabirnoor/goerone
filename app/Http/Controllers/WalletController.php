@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use App\Services\RewardService;
+use App\Services\RewardBill;
 use Illuminate\Support\Facades\Storage;
 
 class WalletController extends Controller
@@ -26,7 +27,7 @@ class WalletController extends Controller
         RewardService $rewardService,
     ) {
         $this->rewardService = $rewardService;
-        $this->APP_URL = env('APP_URL');
+        $this->APP_URL = rtrim(config('app.url'), '/');
     }
     public function getWalletHistory(Request $request)
     {
@@ -462,32 +463,31 @@ class WalletController extends Controller
                 ]);
             });
         } catch (\Throwable $th) {
-            return [
-                'status' => [
-                    'success' => false,
-                    'httpStatus' => 201,
-                ],
-                'message' => $th->getMessage(),
-            ];
+            report($th);
+            return response()->json([
+                'status' => ['success' => false, 'httpStatus' => 500],
+                'message' => 'Unable to load the reward ledger. Please try again.',
+            ], 500);
         }
     }
 
     public function TempRewardProcessed(Request $request)
     {
         $user = $request->user();
-        $existingBill = RewardWalletTemp::where('id', $request->ledger_id)->value('uploaded_bill');
+        abort_unless($user instanceof Store || ($user instanceof User && (int) $user->UserType === 1 && (int) $user->active === 1), 403);
+        $storeId = $user instanceof Store ? (int) $user->id : null;
+        $AgencyID = (int) ($storeId ? $user->AgencyID : $user->id);
+        abort_unless($AgencyID > 0, 403);
         $validator = Validator::make($request->all(), [
             'ledger_id' => [
                 'required',
                 'integer',
-                'exists:reward_wallet_temp,id',
-                Rule::exists('reward_wallet_temp', 'id')->where(function ($query) use ($user) {
-                    $AgencyID = ($user->UserType == 1) ? $user->id : $user->AgencyID;
-                    return $query->where('AgencyID', $AgencyID);
-                }),
+                Rule::exists('reward_wallet_temp', 'id')->where('AgencyID', $AgencyID),
             ],
+            'remarks' => ['nullable', 'string', 'max:500'],
+            'is_rejected' => ['sometimes', 'boolean'],
             'uploaded_bill' => [
-                Rule::requiredIf(fn () => (int) $request->is_rejected !== 1 && empty($existingBill)),
+                'extensions:png,jpg,jpeg,pdf',
                 'nullable',
                 'file',
                 'mimes:png,jpg,jpeg,pdf',
@@ -516,36 +516,7 @@ class WalletController extends Controller
 
         $billUrl = null;
         try {
-            $AgencyID = ($request->user()->UserType == 1) ? $request->user()->id : $request->user()->AgencyID;
-            $UserSysId = $request->user()->id;
-            $validated = $request->all();
-
-            $validated['AgencyID'] = $AgencyID;
-            $validated['UserSysId'] = $UserSysId;
-            $validated['status'] = 'PENDING';
-            $validated['store_id'] = 0;
-            $authUser = $request->user();
-
-
-            if ($authUser instanceof Store) {
-                $validated['store_id'] = $request->user()->id ?? 0;
-            }
-
-            $storeId = ($authUser instanceof Store) ? $authUser->id : $AgencyID;
-
-            if ($request->hasFile('uploaded_bill') && (int) ($request->is_rejected ?? 0) !== 1) {
-                $uploadDir = public_path('uploads/store_bill/' . $storeId);
-                if (!file_exists($uploadDir)) {
-                    mkdir($uploadDir, 0755, true);
-                }
-                $file = $request->file('uploaded_bill');
-                $fileName = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
-                $file->move($uploadDir, $fileName);
-                $billUrl = $this->APP_URL . '/uploads/store_bill/' . $storeId . '/' . $fileName;
-            }
-
-            return DB::transaction(function () use ($validated, $request, $billUrl) {
-                $AgencyID = ($request->user()->UserType == 1) ? $request->user()->id : $request->user()->AgencyID;
+            return DB::transaction(function () use ($storeId, $AgencyID, $request, &$billUrl) {
                 $is_rejected = $request->is_rejected ?? 0;
                 $remarks = $request->remarks ?? '';
 
@@ -556,151 +527,159 @@ class WalletController extends Controller
                     ->lockForUpdate()
                     ->first();
 
-                $RewardWalletTemp = $lockedRow
-                    ? $this->rewardService->getTempRewardDetails($validated['customer_id'] ?? null, $validated['AgencyID'], $validated)
-                    : null;
+                $sale = $lockedRow ? DB::table('redemption as r')
+                    ->join('stores as s', 's.id', '=', 'r.stores_id')
+                    ->where('s.AgencyID', $AgencyID)->where('r.AgencyID', $AgencyID)
+                    ->where('r.redemption_id', $lockedRow->redemption_id)
+                    ->where('r.user_id', $lockedRow->payee_id)
+                    ->lockForUpdate()
+                    ->when($storeId, fn ($q, $id) => $q->where('s.id', $id))
+                    ->select('s.id', 's.store_name', 's.address', 's.phone', 's.gst_number',
+                        'r.order_amount', 'r.discountCust', 'r.status as sale_status', 'r.redemption_id',
+                        'r.is_cash', 'r.referneceNo as sale_ref')
+                    ->addSelect(RewardBill::paymentColumns('r'))
+                    ->first() : null;
 
-                if ($RewardWalletTemp) {
-                    $card = null;
-                    $result = null;
-
-                    if ($is_rejected == 1) {
-                        // A rejected cashback must not leave a scratch card behind.
-                        if (RewardScratchCard::where('reward_wallet_temp_id', $request->ledger_id)->exists()) {
-                            return response()->json([
-                                'status' => [
-                                    'success' => false,
-                                    'httpStatus' => 409,
-                                ],
-                                'data' => null,
-                                'message' => 'This cashback is already approved and has a scratch card, so it cannot be rejected'
-                            ]);
-                        }
-
-                        $payload['is_store_approved']  = ($validated['store_id'] > 0) ? 1 : 0;
-                        $payload['approved_by'] = $request->user()->id;
-                        $payload['approved_at']   = now();
-                        $payload['description']   = $RewardWalletTemp->description . ' - ' . $remarks;
-                        $payload['status']   = RewardWalletTemp::STATUS_FAILED;
-                        RewardWalletTemp::where('id', $request->ledger_id)->where('AgencyID', $AgencyID)->update($payload);
-                    } else {
-                        // Already approved (double click, retry, or an old directly-credited row):
-                        // nothing to create, nothing to credit.
-                        if ($lockedRow->status === RewardWalletTemp::STATUS_SUCCESS) {
-                            $this->removeUploadedBill($billUrl);
-                            $existing = RewardScratchCard::where('reward_wallet_temp_id', $request->ledger_id)->first();
-
-                            return response()->json([
-                                'status' => [
-                                    'success' => true,
-                                    'httpStatus' => 200,
-                                ],
-                                'data' => $existing ? ['scratch_card_id' => $existing->id] : null,
-                                'message' => 'Cashback already approved'
-                            ]);
-                        }
-
-                        // No addPoints() here any more - the wallet is credited when the customer scratches.
-                        $payload['is_store_approved']  = ($validated['store_id'] > 0) ? 1 : 0;
-                        $payload['approved_by'] = $request->user()->id;
-                        $payload['approved_at']   = now();
-                        $payload['status']   = RewardWalletTemp::STATUS_SUCCESS;
-                        $payload['uploaded_bill']     = $billUrl ?? $RewardWalletTemp->uploaded_bill;
-                        RewardWalletTemp::where('id', $request->ledger_id)->where('AgencyID', $AgencyID)->update($payload);
-
-                        $points = (float) $RewardWalletTemp->points;
-                        if ($points > 0) {
-                            $now = now();
-                            // One card per approved cashback: firstOrCreate on the unique reward_wallet_temp_id.
-                            $card = RewardScratchCard::firstOrCreate(
-                                ['reward_wallet_temp_id' => $RewardWalletTemp->id],
-                                [
-                                    'AgencyID'      => $RewardWalletTemp->AgencyID,
-                                    'UserSysId'     => $RewardWalletTemp->UserSysId,
-                                    'customer_id'   => $RewardWalletTemp->payee_id,
-                                    'redemption_id' => $RewardWalletTemp->redemption_id,
-                                    'ReferenceNo'   => $RewardWalletTemp->ReferenceNo,
-                                    'amount'        => $points,          // fixed here; never taken from the client
-                                    'status'        => RewardScratchCard::STATUS_PENDING,
-                                    'available_at'  => $now,
-                                    'expires_at'    => $now->copy()->addDays((int) config('scratch_card.expiry_days', 30)),
-                                ]
-                            );
-
-                            if ($card->wasRecentlyCreated) {
-                                // After commit only, and without the amount (it is still hidden).
-                                DB::afterCommit(function () use ($card, $RewardWalletTemp, $AgencyID) {
-                                    app(NotifyMasterBellIcon::class)->send(
-                                        'scratch_card_available',
-                                        'customer',
-                                        (int) $RewardWalletTemp->payee_id,
-                                        (int) $AgencyID,
-                                        [
-                                            'ref'           => $RewardWalletTemp->ReferenceNo,
-                                            'card_id'       => $card->id,
-                                            'redemption_id' => $RewardWalletTemp->redemption_id,
-                                            'expires_on'    => $card->expires_at->format('d M Y'),
-                                        ],
-                                        'scratch_card_available:' . $card->id
-                                    );
-                                });
-                            }
-                        }
-
-                        $result = $card ? ['scratch_card_id' => $card->id, 'expires_at' => $card->expires_at->toDateTimeString()] : null;
-                    }
-
-                    // Tell the store only when someone else processed it (a store approving its own entry needs no notice)
-                    if (!($request->user() instanceof Store)) {
-                        $notifyStoreId = LoyaltyRedemption::where('redemption_id', $RewardWalletTemp->redemption_id)->value('stores_id');
-                        if ($notifyStoreId) {
-                            $customer = User::without('details', 'agency', 'symbal')->find($RewardWalletTemp->payee_id);
-                            $custName = trim(($customer->fname ?? '') . ' ' . ($customer->lname ?? '')) ?: ($customer->name ?? 'Customer');
-                            $notifyType = ((int) $is_rejected === 1) ? 'cashback_rejected' : 'cashback_released';
-
-                            app(NotifyMasterBellIcon::class)->send($notifyType, 'store', (int) $notifyStoreId, (int) $AgencyID, [
-                                'cashback'      => (float) ($RewardWalletTemp->points ?? 0),
-                                'customer'      => $custName,
-                                'ref'           => $RewardWalletTemp->ReferenceNo,
-                                'redemption_id' => $RewardWalletTemp->redemption_id,
-                                'remarks'       => $remarks,
-                            ], $notifyType . ':' . $request->ledger_id);
-                        }
-                    }
-
-                    return response()->json([
-                        'status' => [
-                            'success' => true,
-                            'httpStatus' => 200,
-                        ],
-                        'data' => $result,
-                        'message' => 'Reward ledger processed successful'
-                    ]);
-                } else {
-                    return response()->json([
-                        'status' => [
-                            'success' => false,
-                            'httpStatus' => 404,
-                        ],
-                        'data' => null,
-                        'message' => 'Reward ledger not found'
-                    ]);
+                if (!$sale || (!$is_rejected && strtolower($sale->sale_status) !== 'completed')) {
+                    return response()->json(['status' => ['success' => false, 'httpStatus' => 404],
+                        'message' => 'Eligible redemption not found.'], 404);
                 }
+                if ($lockedRow->status !== RewardWalletTemp::STATUS_PENDING
+                    && ($is_rejected || $lockedRow->status !== RewardWalletTemp::STATUS_SUCCESS)) {
+                    return response()->json(['status' => ['success' => false, 'httpStatus' => 409],
+                        'message' => 'This reward has already been processed.'], 409);
+                }
+
+                $card = null;
+                $result = null;
+
+                if ($is_rejected == 1) {
+                    // A rejected cashback must not leave a scratch card behind.
+                    if (RewardScratchCard::where('reward_wallet_temp_id', $request->ledger_id)->exists()) {
+                        return response()->json([
+                            'status' => [
+                                'success' => false,
+                                'httpStatus' => 409,
+                            ],
+                            'data' => null,
+                            'message' => 'This cashback is already approved and has a scratch card, so it cannot be rejected'
+                        ]);
+                    }
+
+                    $payload['is_store_approved']  = ($storeId > 0) ? 1 : 0;
+                    $payload['approved_by'] = $request->user()->id;
+                    $payload['approved_at']   = now();
+                    $payload['description']   = $lockedRow->description . ' - ' . $remarks;
+                    $payload['status']   = RewardWalletTemp::STATUS_FAILED;
+                    RewardWalletTemp::where('id', $request->ledger_id)->where('AgencyID', $AgencyID)->update($payload);
+                } else {
+                    // Already approved (double click, retry, or an old directly-credited row):
+                    // nothing to create, nothing to credit.
+                    if ($lockedRow->status === RewardWalletTemp::STATUS_SUCCESS) {
+                        $existing = RewardScratchCard::where('reward_wallet_temp_id', $request->ledger_id)->first();
+
+                        return response()->json([
+                            'status' => [
+                                'success' => true,
+                                'httpStatus' => 200,
+                            ],
+                            'data' => $existing ? ['scratch_card_id' => $existing->id] : null,
+                            'message' => 'Cashback already approved'
+                        ]);
+                    }
+
+                    // No addPoints() here any more - the wallet is credited when the customer scratches.
+                    $payload['is_store_approved']  = ($storeId > 0) ? 1 : 0;
+                    $payload['approved_by'] = $request->user()->id;
+                    $payload['approved_at']   = now();
+                    $payload['status']   = RewardWalletTemp::STATUS_SUCCESS;
+                    if (!$request->hasFile('uploaded_bill') && !$lockedRow->uploaded_bill && RewardBill::paidAmount($sale) === null) {
+                        return response()->json(['status' => ['success' => false, 'httpStatus' => 422],
+                            'message' => 'The final payment could not be confirmed. Please check the transaction or attach the original vendor bill.'], 422);
+                    }
+                    if ($request->hasFile('uploaded_bill') || !$lockedRow->uploaded_bill) {
+                        $billUrl = app(RewardBill::class)->save($sale, $request->file('uploaded_bill'));
+                    }
+                    $payload['uploaded_bill'] = $billUrl ?? $lockedRow->uploaded_bill;
+                    RewardWalletTemp::where('id', $request->ledger_id)->where('AgencyID', $AgencyID)->update($payload);
+
+                    $points = (float) $lockedRow->points;
+                    if ($points > 0) {
+                        $now = now();
+                        // One card per approved cashback: firstOrCreate on the unique reward_wallet_temp_id.
+                        $card = RewardScratchCard::firstOrCreate(
+                            ['reward_wallet_temp_id' => $lockedRow->id],
+                            [
+                                'AgencyID'      => $lockedRow->AgencyID,
+                                'UserSysId'     => $lockedRow->UserSysId,
+                                'customer_id'   => $lockedRow->payee_id,
+                                'redemption_id' => $lockedRow->redemption_id,
+                                'ReferenceNo'   => $lockedRow->ReferenceNo,
+                                'amount'        => $points,          // fixed here; never taken from the client
+                                'status'        => RewardScratchCard::STATUS_PENDING,
+                                'available_at'  => $now,
+                                'expires_at'    => $now->copy()->addDays((int) config('scratch_card.expiry_days', 30)),
+                            ]
+                        );
+
+                        if ($card->wasRecentlyCreated) {
+                            // After commit only, and without the amount (it is still hidden).
+                            DB::afterCommit(function () use ($card, $lockedRow, $AgencyID) {
+                                app(NotifyMasterBellIcon::class)->send(
+                                    'scratch_card_available',
+                                    'customer',
+                                    (int) $lockedRow->payee_id,
+                                    (int) $AgencyID,
+                                    [
+                                        'ref'           => $lockedRow->ReferenceNo,
+                                        'card_id'       => $card->id,
+                                        'redemption_id' => $lockedRow->redemption_id,
+                                        'expires_on'    => $card->expires_at->format('d M Y'),
+                                    ],
+                                    'scratch_card_available:' . $card->id
+                                );
+                            });
+                        }
+                    }
+
+                    $result = $card ? ['scratch_card_id' => $card->id, 'expires_at' => $card->expires_at->toDateTimeString()] : null;
+                }
+
+                // Tell the store only when someone else processed it (a store approving its own entry needs no notice)
+                if (!($request->user() instanceof Store)) {
+                    $notifyStoreId = $sale->id;
+                    if ($notifyStoreId) {
+                        $customer = User::without('details', 'agency', 'symbal')->find($lockedRow->payee_id);
+                        $custName = trim(($customer->fname ?? '') . ' ' . ($customer->lname ?? '')) ?: ($customer->name ?? 'Customer');
+                        $notifyType = ((int) $is_rejected === 1) ? 'cashback_rejected' : 'cashback_released';
+
+                        app(NotifyMasterBellIcon::class)->send($notifyType, 'store', (int) $notifyStoreId, (int) $AgencyID, [
+                            'cashback'      => (float) ($lockedRow->points ?? 0),
+                            'customer'      => $custName,
+                            'ref'           => $lockedRow->ReferenceNo,
+                            'redemption_id' => $lockedRow->redemption_id,
+                            'remarks'       => $remarks,
+                        ], $notifyType . ':' . $request->ledger_id);
+                    }
+                }
+
+                return response()->json([
+                    'status' => [
+                        'success' => true,
+                        'httpStatus' => 200,
+                    ],
+                    'data' => $result,
+                    'message' => 'Reward ledger processed successful'
+                ]);
             });
         } catch (\Throwable $th) {
-            if ($billUrl) {
-                $rel = str_replace(rtrim($this->APP_URL, '/') . '/', '', $billUrl);
-                if (str_starts_with($rel, 'uploads/store_bill/') && file_exists(public_path($rel))) {
-                    @unlink(public_path($rel));
-                }
+            // An after-commit notification can fail after the receipt is already permanent.
+            if ($billUrl && !RewardWalletTemp::whereKey($request->ledger_id)->where('uploaded_bill', $billUrl)->exists()) {
+                $this->removeUploadedBill($billUrl);
             }
-            return [
-                'status' => [
-                    'success' => false,
-                    'httpStatus' => 201,
-                ],
-                'message' => $th->getMessage(),
-            ];
+            report($th);
+            return response()->json(['status' => ['success' => false, 'httpStatus' => 500],
+                'message' => 'Unable to process this reward. Please try again.'], 500);
         }
     }
 

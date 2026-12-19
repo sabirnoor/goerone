@@ -8,9 +8,9 @@ use App\Models\LoyaltyUserCard;
 use App\Models\Store;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
-use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Validator;
 use App\Models\User;
+use App\Services\ReferralService;
 use App\Models\WebsiteSetting;
 use Illuminate\Support\Facades\Auth;
 use App\Services\OtpService;
@@ -19,25 +19,25 @@ use App\Services\TwilioService;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\Rule;
 use Illuminate\Support\Str;
-use App\Services\OzilConnectOtpService;
+use App\Services\CustomerOtpService;
 
 class GoerOneAuthController extends Controller
 {
     protected $otpService;
     protected $emailService;
     protected $twilio;
-    protected $ozilOtp;
+    protected $customerOtp;
 
     public function __construct(
         OtpService $otpService,
         EmailService $emailService,
         TwilioService $twilio,
-        OzilConnectOtpService $ozilOtp,
+        CustomerOtpService $customerOtp,
     ) {
         $this->otpService = $otpService;
         $this->emailService = $emailService;
         $this->twilio = $twilio;
-        $this->ozilOtp = $ozilOtp;
+        $this->customerOtp = $customerOtp;
     }
     public function registerddd(Request $request)
     {
@@ -102,6 +102,56 @@ class GoerOneAuthController extends Controller
         // ], 201);
     }
 
+    public function testLogin(Request $request)
+    {
+        abort_unless(app()->environment('local', 'testing'), 403);
+        $AgencyID = ReferralService::adminAgency($request->user());
+        $request->validate([
+            'mobile' => 'required|digits_between:9,12',
+            'customer_id' => 'required|integer|min:1',
+            'GoerOne' => 'required|accepted',
+        ]);
+
+        $testUser = User::with('UserMembership.usercard')->where('id', $request->customer_id)
+            ->where('mobile', $request->mobile)
+            ->where('AgencyID', $AgencyID)
+            ->whereIn('UserType', [0, 2])
+            // ->where('GoerOne', 1)
+            ->first();
+
+        if (!$testUser) {
+            return response()->json([
+                'status' => false,
+                'message' => 'GoerOne customer not found.'
+            ], 404);
+        }
+
+        if ((int) $testUser->active !== 1) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Customer account is inactive.'
+            ], 401);
+        }
+        if (empty($testUser->details->referral_code)) {
+            ReferralService::ensureCode($AgencyID, $testUser->id);
+            $testUser->load('details');
+        }
+
+        $accessToken = $testUser
+            ->createToken('goerone-test-token')
+            ->plainTextToken;
+
+        return response()->json([
+            'status' => true,
+            'message' => 'Test login successful.',
+            'access_token' => $accessToken,
+            'token_type' => 'Bearer',
+            'user' => $testUser,
+            'loggedin' => true,
+            'test_login' => true,
+        ]);
+    }
+
     public function login(Request $request)
     {
         $request->validate([
@@ -111,6 +161,7 @@ class GoerOneAuthController extends Controller
             'test_login' => 'nullable|boolean',
             'customer_id' => 'nullable|integer',
         ]);
+        abort_if($request->boolean('test_login'), 403);
         $token = trim($request->bearerToken());
         if (!$token || !$user = User::where('api_token', hash('sha256', $token))->first()) {
             return response()->json(['status' => false, 'message' => 'Unauthenticated', 'httpStatus' => 401, 'details' => 'Access denied: Invalid or unauthorized API key'], 401);
@@ -129,59 +180,6 @@ class GoerOneAuthController extends Controller
         $subject = 'OTP for User Account Verification';
         $ipAddress = $request->ip();
         $body = view('emails.otp_send', $data)->render();
-        $referralCode = Str::upper(Str::random(8));
-        // Direct GoerOne test login
-        if (
-            $request->test_login &&
-            !empty($request->customer_id) &&
-            $request->GoerOne == 1
-        ) {
-            $AgencyID = ($user->UserType == 1)
-                ? $user->id
-                : $user->AgencyID;
-
-            $testUser = User::with('UserMembership.usercard')->where('id', $request->customer_id)
-                ->where('AgencyID', $AgencyID)
-                ->whereIn('UserType', [0, 2])
-                // ->where('GoerOne', 1)
-                ->first();
-
-            if (!$testUser) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'GoerOne customer not found.'
-                ], 404);
-            }
-
-            if ((int) $testUser->active !== 1) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Customer account is inactive.'
-                ], 401);
-            }
-            if (empty($testUser->details->referral_code)) {
-                incorporation_details::where('UserSysId', $testUser->id)->update(['referral_code' => $referralCode]);
-                $testUser = User::with('UserMembership.usercard')->where('id', $request->customer_id)
-                    ->where('AgencyID', $AgencyID)
-                    ->whereIn('UserType', [0, 2])
-                    // ->where('GoerOne', 1)
-                    ->first();
-            }
-
-            $accessToken = $testUser
-                ->createToken('goerone-test-token')
-                ->plainTextToken;
-
-            return response()->json([
-                'status' => true,
-                'message' => 'Test login successful.',
-                'access_token' => $accessToken,
-                'token_type' => 'Bearer',
-                'user' => $testUser,
-                'loggedin' => true,
-                'test_login' => true,
-            ]);
-        }
 
         if (isset($request->mobile) && $request->GoerOne) {
             $to = $request->mobile; // recipient number
@@ -236,7 +234,7 @@ class GoerOneAuthController extends Controller
                 //     $body,
                 //     $ipAddress
                 // );
-                $otpRequest = $this->ozilOtp->generate($request->mobile);
+                $otpRequest = $this->customerOtp->generate($AgencyID, (string) $request->mobile);
                 if (!$otpRequest['success']) {
                     return response()->json([
                         'status' => ['success' => false, 'httpStatus' => 502],
@@ -267,7 +265,7 @@ class GoerOneAuthController extends Controller
                 //     $body,
                 //     $ipAddress
                 // );
-                $otpRequest = $this->ozilOtp->generate($request->mobile);
+                $otpRequest = $this->customerOtp->generate($AgencyID, (string) $request->mobile);
                 if (!$otpRequest['success']) {
                     return response()->json([
                         'status' => ['success' => false, 'httpStatus' => 502],
@@ -337,7 +335,7 @@ class GoerOneAuthController extends Controller
             'otp' => 'required|digits:6',
             'UserSysId' => 'nullable',
         ]);
-        $referralCode = Str::upper(Str::random(8));
+
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
             $errorArray = [];
@@ -369,19 +367,10 @@ class GoerOneAuthController extends Controller
             }
         })->first();
         if ($checkuser && $checkuser->active === 1) {
-            if ($request->otp == '637854') {
-                $verified = true;
-            } else {
-                // $verified = $this->otpService->verifyOtp(
-                //     $user,
-                //     $request->mobile,
-                //     $request->otp
-                // );
-                $verified = $this->ozilOtp->verify($request->mobile, $request->otp);
-            }
+            $verified = $this->customerOtp->verify($AgencyID, (string) $request->mobile, (string) $request->otp);
 
-            if (empty($checkuser->details->referral_code)) {
-                incorporation_details::where('UserSysId', $checkuser->id)->update(['referral_code' => $referralCode]);
+            if ($verified && empty($checkuser->details->referral_code)) {
+                ReferralService::ensureCode($AgencyID, $checkuser->id);
                 $checkuser = User::with('UserMembership.usercard')->where('AgencyID', $AgencyID)->where('mobile', $request->mobile)->where(function ($query) {
                     $query->where('UserType', 2)
                         ->orWhere('UserType', 0);
@@ -424,16 +413,7 @@ class GoerOneAuthController extends Controller
             }
         } else if (!$checkuser) {
 
-            if ($request->otp == '637854') {
-                $verified = true;
-            } else {
-                // $verified = $this->otpService->verifyOtp(
-                //     $user,
-                //     $request->mobile,
-                //     $request->otp
-                // );
-                $verified = $this->ozilOtp->verify($request->mobile, $request->otp);
-            }
+            $verified = $this->customerOtp->verify($AgencyID, (string) $request->mobile, (string) $request->otp);
             if ($verified) {
                 return response()->json([
                     'status' => [
@@ -442,7 +422,7 @@ class GoerOneAuthController extends Controller
                     ],
                     'loggedin' => false,
                     'message' => 'OTP verified successfully',
-                ]);
+                ])->header('Cache-Control', 'no-store');
             } else {
                 return response()->json([
                     'status' => [
@@ -481,13 +461,7 @@ class GoerOneAuthController extends Controller
                         return $query->where('AgencyID', $AgencyID);
                     }),
             ],
-            'referral_code' => [
-                'nullable',
-                'string',
-                'size:8',
-                Rule::exists(incorporation_details::class, 'referral_code')
-                    ->where(incorporation_details::goerOneReferralScope($AgencyID))
-            ],
+            'referral_code' => ['nullable', 'string'],
             'mobile' => [
                 'required',
                 'digits_between:9,12',
@@ -525,10 +499,9 @@ class GoerOneAuthController extends Controller
             $AgencyID = ($request->user()->UserType == 1) ? $request->user()->id : $request->user()->AgencyID;
             $leadsource = (int)$request->leadsource ?? 14;
 
-            $referralCode = Str::upper(Str::random(8));
-            $referral_code = isset($request->referral_code) ? $request->referral_code : '';
-            $referral_user_id = $referral_code !== '' ? incorporation_details::where(incorporation_details::goerOneReferralScope($AgencyID))
-                ->where('referral_code', $referral_code)->value('UserSysId') : null;
+
+            \Illuminate\Support\Facades\DB::beginTransaction();
+            [$referral_user_id,$campaign] = ReferralService::resolve($AgencyID,(string)$request->referral_code,(string)$request->mobile,true);
             $referral_earning = 0;
             $name = explode(' ', ($request->name ?? ''));
             $insertGetId = User::insertGetId([
@@ -545,7 +518,7 @@ class GoerOneAuthController extends Controller
                 'active' => 1,
                 'WalletStatus' => 1,
                 'GoerOne' => 1,
-                'password' => Hash::make($referralCode . $request->mobile . $referralCode),
+                'password' => Hash::make(Str::random(48)),
                 'created_at' =>  date('Y-m-d H:i:s'),
                 'updated_at' =>  date('Y-m-d H:i:s'),
             ]);
@@ -559,7 +532,7 @@ class GoerOneAuthController extends Controller
                 'VIPAgency' => 0,
                 'IsMobileVerify' => 1,
                 'referral_user_id' => ($referral_user_id > 0) ? $referral_user_id : NULL,
-                'referral_code' =>  $referralCode,
+                'referral_code' => ReferralService::personal($AgencyID, $user->id),
                 'referral_earning' =>  $referral_earning,
                 'leadsource' => $leadsource,
                 'onboarding_process' => 100,
@@ -575,8 +548,10 @@ class GoerOneAuthController extends Controller
                 'updated_at' =>  date('Y-m-d H:i:s'),
             );
             incorporation_details::insertGetId($InsertIncorpo);
+            ReferralService::register($AgencyID,$user->id,$campaign);
             $user = User::where('AgencyID', $AgencyID)->find($insertGetId);
             $token = $user->createToken('auth_token')->plainTextToken;
+            \Illuminate\Support\Facades\DB::commit();
             return response()->json([
                 'status' => [
                     'success' => true,
@@ -589,13 +564,8 @@ class GoerOneAuthController extends Controller
                 'message' => 'Registration Successfully',
             ]);
         } catch (\Throwable $th) {
-            return [
-                'status' => [
-                    'success' => false,
-                    'httpStatus' => 500,
-                ],
-                'message' => $th->getMessage(),
-            ];
+            \Illuminate\Support\Facades\DB::rollBack();
+            return response()->json(['message'=>'Unable to register.'],500);
         }
     }
 

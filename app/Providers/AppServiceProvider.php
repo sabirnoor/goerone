@@ -26,6 +26,13 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        //
+        \Illuminate\Support\Facades\RateLimiter::for('goerone-signup', function ($request) {
+            $route = $request->path();
+            $mobile = hash('sha256', (string) $request->input('mobile'));
+            return [
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(30)->by($route.'|'.$request->ip()),
+                \Illuminate\Cache\RateLimiting\Limit::perMinute(5)->by($route.'|'.$mobile),
+            ];
+        });
     }
 }

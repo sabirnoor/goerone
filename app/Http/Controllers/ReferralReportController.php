@@ -6,6 +6,7 @@ use App\Http\Controllers\Concerns\MemberReportSupport;
 use App\Models\User;
 use App\Models\RewardWallet;
 use App\Services\RewardService;
+use App\Services\ReferralActivity;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -24,8 +25,7 @@ class ReferralReportController extends Controller
     private function referrals(int $agency): Builder
     {
         // One row per referred customer, even after renewals and plan changes.
-        $members = DB::table('user_card')->where('AgencyID', $agency)
-            ->select('user_id')->distinct();
+        $members = ReferralActivity::members($agency);
 
         return DB::table('incorporation_details as d')
             ->join('users as friend', 'friend.id', '=', 'd.UserSysId')
@@ -39,11 +39,12 @@ class ReferralReportController extends Controller
 
     private function totals(Builder $query): array
     {
-        $counts = (clone $query)->selectRaw('COUNT(*) AS total, COUNT(member.user_id) AS purchased')->first();
+        $counts = (clone $query)->selectRaw('COUNT(*) AS total, COUNT(member.user_id) AS purchased, COUNT(member.first_transaction_at) AS transacted')->first();
         $total = (int) $counts->total;
         $purchased = (int) $counts->purchased;
 
-        return compact('total', 'purchased') + ['pending' => $total - $purchased];
+        return compact('total', 'purchased') + ['pending' => $total - $purchased,
+            'transacted' => (int) $counts->transacted, 'awaiting_transaction' => $purchased - (int) $counts->transacted];
     }
 
     public function summary(Request $request)
@@ -55,17 +56,27 @@ class ReferralReportController extends Controller
         $query = $this->referrals($agency)->where('inviter.id', $user->id);
 
         $totals = $this->totals($query);
+        if (!$request->boolean('include_friends')) {
+            unset($totals['transacted'], $totals['awaiting_transaction']);
+        }
         $profile = DB::table('incorporation_details')->where('AgencyID', $agency)
             ->where('UserSysId', $user->id);
         $code = $profile->value('referral_code');
         if (blank($code)) {
             // Older sessions may predate code assignment. Never replace an existing code.
-            (clone $profile)->whereRaw("TRIM(COALESCE(referral_code, '')) = ''")
-                ->update(['referral_code' => Str::upper(Str::random(8))]);
+            \App\Services\ReferralService::ensureCode($agency,$user->id);
             $code = $profile->value('referral_code');
         }
         $totals['referral_code'] = $code;
         if ($request->boolean('include_friends')) {
+            $totals['campaigns'] = DB::table('referral_campaigns as c')
+                ->leftJoinSub(ReferralActivity::campaigns($agency), 'stats', 'stats.campaign_id', '=', 'c.id')
+                ->where('c.agency', $agency)->where('c.inviter', $user->id)->where('c.active', 1)
+                ->where('c.starts', '<=', today('Asia/Kolkata')->toDateString())
+                ->where(fn ($q) => $q->whereNull('c.ends')->orWhere('c.ends', '>=', today('Asia/Kolkata')->toDateString()))
+                ->select('c.code', 'c.name', 'c.inviter_points', 'c.friend_points', 'c.rewarded', 'c.max_rewards')
+                ->selectRaw('COALESCE(stats.members,0) AS members, COALESCE(stats.converted,0) AS transacted')
+                ->orderByDesc('c.id')->limit(50)->get();
             $totals += $this->tracker($query, $agency, $user->id);
         }
 
@@ -112,9 +123,11 @@ class ReferralReportController extends Controller
             ->orderBy('uc.activation_date')->orderBy('uc.card_id')
             ->get(['uc.user_id', 'uc.activation_date', 'card.program_id'])
             ->unique('user_id')->keyBy('user_id');
+        $events = DB::table('referral_events')->where('agency',$agency)->whereNull('campaign_id')->where('inviter',$inviter)->get()->keyBy('buyer');
         $friends = $query->orderByDesc('friend.created_at')->orderByDesc('friend.id')
-            ->get(['friend.id', 'friend.name', 'friend.fname', 'friend.lname', 'friend.created_at'])
-            ->map(function ($friend) use ($firstCards, $released, $plans) {
+            ->get(['member.purchased_at','member.first_transaction_at','friend.id', 'friend.name', 'friend.fname', 'friend.lname', 'friend.created_at'])
+            ->map(function ($friend) use ($firstCards, $released, $plans, $events) {
+                $event=$events->get($friend->id);
                 $card = $firstCards->get($friend->id);
                 $credit = $released[$friend->id] ?? null;
                 $plan = $plans->get($credit['program'] ?? $card?->program_id);
@@ -123,8 +136,10 @@ class ReferralReportController extends Controller
                     'name' => $this->customerName($friend) ?: 'Friend',
                     'registered_at' => $friend->created_at,
                     'membership' => $plan?->program_name,
-                    'purchased_at' => $card?->activation_date,
-                    'status' => $credit ? 'released' : ($card ? 'unlinked' : 'pending'),
+                    'purchased_at' => $friend->purchased_at,
+                    'first_transaction_at' => $friend->first_transaction_at,
+                    'status' => $credit ? 'released' : ($event?->state ?? ($card ? 'unlinked' : 'pending')),
+                    'qualified_at'=>$event?->qualified_at, 'expected'=>$event?->inviter_points,
                     'coins' => $credit['coins'] ?? null,
                     'credited_at' => $credit['credited_at'] ?? null,
                 ];
@@ -141,11 +156,12 @@ class ReferralReportController extends Controller
         if ($denied = $this->guard($request)) {
             return $denied;
         }
+        \App\Services\ReferralService::adminAgency($request->user());
         $request->validate([
             'period' => 'required|in:all,yesterday,today,this_week,this_month,last_month,last_3_months,this_year,custom',
             'from' => 'exclude_unless:period,custom|required|date_format:Y-m-d',
             'to' => 'exclude_unless:period,custom|required|date_format:Y-m-d|after_or_equal:from',
-            'status' => 'sometimes|in:all,purchased,pending',
+            'status' => 'sometimes|in:all,purchased,pending,transacted,awaiting_transaction',
             'search' => 'nullable|string|max:100',
             'page' => 'sometimes|integer|min:1',
         ]);
@@ -179,11 +195,15 @@ class ReferralReportController extends Controller
         $totals = $this->totals($query);
         if ($request->status === 'pending') {
             $query->whereNull('member.user_id');
+        } elseif ($request->status === 'transacted') {
+            $query->whereNotNull('member.first_transaction_at');
+        } elseif ($request->status === 'awaiting_transaction') {
+            $query->whereNotNull('member.user_id')->whereNull('member.first_transaction_at');
         } elseif ($request->status === 'purchased') {
             $query->whereNotNull('member.user_id');
         }
         $scope = clone $query;
-        $rows = $query->select('friend.id', 'friend.created_at', 'member.user_id as member_id',
+        $rows = $query->select('friend.id', 'friend.created_at', 'member.user_id as member_id', 'member.first_transaction_at', 'member.purchased_at',
             'inviter.id as inviter_id')
             ->orderByDesc('friend.created_at')->orderByDesc('friend.id');
         foreach (['friend', 'inviter'] as $person) {
@@ -193,6 +213,9 @@ class ReferralReportController extends Controller
         }
 
         $page = $rows->paginate(25);
+        $events = DB::table('referral_events')->where('agency',$this->agencyId($request->user()))->whereNull('campaign_id')
+            ->whereIn('buyer',array_column($page->items(),'id'))->get(['buyer','state','kind','reference','qualified_at','amount'])->keyBy('buyer');
+        foreach ($page->items() as $row) $row->event=$events->get($row->id);
         $coins = $this->rewardDetails($scope, $page->items(), $this->agencyId($request->user()));
 
         return $this->ok(['totals' => $totals + $coins, 'rows' => $page]);
@@ -210,7 +233,6 @@ class ReferralReportController extends Controller
         foreach ($rows as $row) {
             $card = $cards->get($row->id);
             $row->membership = $plans->get($card?->program_id)?->program_name;
-            $row->purchased_at = $card?->activation_date;
             $row->inviter_coins = $row->friend_coins = 0;
             $row->inviter_credited_at = $row->friend_credited_at = null;
             $row->pending_options = [];
@@ -247,6 +269,17 @@ class ReferralReportController extends Controller
                 $row->{$role.'_credited_at'} = $credit->created_at;
                 $row->membership = $plans->get($program)?->program_name ?? $row->membership;
             }
+        }
+
+        // Pending purchasers already have a fixed plan. Estimate only slots still available.
+        $waiting = DB::table('referral_events')->where('agency',$agency)->whereNull('campaign_id')
+            ->where('state','transaction')->whereIn('buyer',(clone $scope)->select('friend.id'))
+            ->orderByRaw('inviter_points + friend_points desc')->get();
+        foreach ($waiting as $event) {
+            $count=$used[$event->inviter][$event->program] ?? 0;
+            if ($event->max_rewards && $count >= $event->max_rewards) continue;
+            $totals['pending_coins'] += $event->inviter_points+$event->friend_points;
+            $used[$event->inviter][$event->program]=$count+1;
         }
 
         // Maximize combined awards, consuming a capped slot only once per inviter.

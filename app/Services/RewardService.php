@@ -2,8 +2,6 @@
 
 namespace App\Services;
 
-use App\Models\LoyaltyProgram;
-use App\Models\incorporation_details;
 use App\Models\RewardWallet;
 use App\Models\RewardWalletTemp;
 use Illuminate\Support\Facades\DB;
@@ -11,62 +9,6 @@ use Illuminate\Support\Str;
 
 class RewardService
 {
-    // Called inside the purchase transaction, before the new card is inserted.
-    public function creditMembershipReferral(int $agency, int $operator, int $buyer, LoyaltyProgram $program): void
-    {
-        $coins = (int) $program->referral_coin;
-        if ($coins <= 0) {
-            return;
-        }
-
-        $accounts = DB::table('incorporation_details')
-            ->where(incorporation_details::goerOneReferralScope($agency));
-        $referrer = (int) (clone $accounts)->where('UserSysId', $buyer)
-            ->lockForUpdate()->value('referral_user_id');
-        if ($referrer <= 0 || $referrer === $buyer) {
-            return;
-        }
-
-        // Serialize friends competing for the same referrer's last slot.
-        if (! $accounts->where('UserSysId', $referrer)->lockForUpdate()->first(['UserSysId'])) {
-            return;
-        }
-        // Include expired and inactive cards, including purchases before referral tracking.
-        if (DB::table('user_card')->where('AgencyID', $agency)->where('user_id', $buyer)
-            ->lockForUpdate()->first(['user_id'])) {
-            return;
-        }
-
-        $prefix = "REF-{$program->program_id}-";
-        $limit = (int) $program->max_referral_account;
-        $credits = DB::table('reward_wallet')->where('AgencyID', $agency)
-            ->where('PlanType', 11)->where('status', RewardWallet::STATUS_SUCCESS)
-            ->where('payee_id', $referrer);
-        if ((clone $credits)->where('ReferenceNo', "REF-{$program->program_id}-{$buyer}")
-            ->lockForUpdate()->first(['ReferenceNo'])) {
-            return;
-        }
-        if ($limit > 0 && $credits->where('ReferenceNo', 'like', $prefix.'%')
-            ->lockForUpdate()->offset($limit - 1)->first(['ReferenceNo'])) {
-            return;
-        }
-
-        $recipients = (int) $program->referral_earn_type === 2 ? [$referrer, $buyer] : [$referrer];
-        foreach ($recipients as $recipient) {
-            $this->addPoints([
-                'ReferenceNo' => ($recipient === $referrer ? $prefix : "FRI-{$program->program_id}-").$buyer,
-                'AgencyID' => $agency,
-                'UserSysId' => $operator,
-                'payer_id' => $agency,
-                'payee_id' => $recipient,
-                'points' => $coins,
-                'RewardMode' => 'Earn',
-                'PlanType' => 11,
-                'description' => 'Referral Earning',
-            ]);
-        }
-    }
-
     /**
      * Transfer points from payer to payee
      */
@@ -502,6 +444,8 @@ class RewardService
             'reward_wallet_temp.is_store_approved',
             'reward_wallet_temp.uploaded_bill',
             'redemption.order_amount',
+            'redemption.discountCust', 'redemption.status as sale_status',
+            'redemption.is_cash', 'redemption.referneceNo as sale_ref',
 
             'payer.name as payer_name',
             'payer.email as payer_email',
@@ -520,7 +464,11 @@ class RewardService
             ->leftJoin('users as cus', 'cus.id', '=', 'reward_wallet_temp.customer_id')
             ->leftJoin('users as payer', 'payer.id', '=', 'reward_wallet_temp.payer_id')
             ->leftJoin('users as payee', 'payee.id', '=', 'reward_wallet_temp.payee_id')
-            ->leftJoin('redemption', 'redemption.redemption_id', '=', 'reward_wallet_temp.redemption_id')
+            ->leftJoin('redemption', fn ($join) => $join
+                ->on('redemption.redemption_id', '=', 'reward_wallet_temp.redemption_id')
+                ->on('redemption.AgencyID', '=', 'reward_wallet_temp.AgencyID')
+                ->on('redemption.user_id', '=', 'reward_wallet_temp.payee_id'))
+            ->addSelect(RewardBill::paymentColumns('redemption'))
             // ->where('reward_wallet_temp.status', RewardWalletTemp::STATUS_SUCCESS)
             ->orderBy('reward_wallet_temp.id', 'desc')
             // ->where(
@@ -577,6 +525,9 @@ class RewardService
 
         // Transform items
         $transformedItems = $paginator->getCollection()->map(function ($transaction) use ($customerId, &$runningBalance) {
+
+            $transaction->paid_amount = RewardBill::paidAmount($transaction);
+            $transaction->makeHidden(['discountCust', 'sale_status', 'sale_ref', 'is_cash', 'wallet_debit', 'coin_debit', 'voucher_value']);
 
             // User details already available
             $transaction->payer_name  = $transaction->payer_name;

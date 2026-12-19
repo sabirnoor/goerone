@@ -1,7 +1,5 @@
 <?php
 
-use App\Http\Controllers\API\ServiceMasterController;
-
 use App\Http\Controllers\API\AuthController;
 use App\Http\Controllers\API\EarningController;
 use App\Http\Controllers\API\LoyaltyController;
@@ -10,6 +8,7 @@ use App\Http\Controllers\API\NotificationMasterController;
 use App\Http\Controllers\API\ProductController;
 use App\Http\Controllers\API\PushController;
 use App\Http\Controllers\API\ScratchCardController;
+use App\Http\Controllers\API\ServiceMasterController;
 use App\Http\Controllers\API\StaffController;
 use App\Http\Controllers\API\StoreController;
 use App\Http\Controllers\API\StoreOnboardingController;
@@ -28,8 +27,9 @@ use App\Http\Controllers\PanController;
 use App\Http\Controllers\Payment\IndexController;
 use App\Http\Controllers\Payment\ScanPayController;
 use App\Http\Controllers\PerformanceReportController;
-use App\Http\Controllers\ReportController;
+use App\Http\Controllers\ReferralCampaignController;
 use App\Http\Controllers\ReferralReportController;
+use App\Http\Controllers\ReportController;
 use App\Http\Controllers\StoreSettlementController;
 use App\Http\Controllers\VoucherCartController;
 use App\Http\Controllers\VoucherCheckoutController;
@@ -189,6 +189,14 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
     Route::post('/wallet/balance', [WalletController::class, 'getWalletBalance']);
     Route::post('/pan-verify', [PanController::class, 'panverify']);
 
+    Route::prefix('referrals/admin')->middleware('throttle:60,1')->group(function () {
+        Route::get('/', [ReferralCampaignController::class, 'listing']);
+        Route::post('campaigns', [ReferralCampaignController::class, 'create']);
+        Route::patch('campaigns/{id}', [ReferralCampaignController::class, 'toggle'])->whereNumber('id');
+        Route::post('influencers', [ReferralCampaignController::class, 'influencer']);
+        Route::post('payments', [ReferralCampaignController::class, 'pay']);
+    });
+    Route::post('GoerOne/test-login', [GoerOneAuthController::class, 'testLogin'])->middleware('throttle:goerone-signup');
     Route::post('referrals/summary', [ReferralReportController::class, 'summary']);
     Route::prefix('report')->group(function () {
         Route::post('referrals', [ReferralReportController::class, 'report']);
@@ -340,9 +348,9 @@ Route::middleware('apiKey')->group(function () {
     });
 
     Route::prefix('GoerOne')->group(function () {
-        Route::post('login', [GoerOneAuthController::class, 'login']);
-        Route::post('register', [GoerOneAuthController::class, 'register']);
-        Route::post('otp-verify', [GoerOneAuthController::class, 'otpverify']);
+        Route::post('login', [GoerOneAuthController::class, 'login'])->middleware('throttle:goerone-signup');
+        Route::post('register', [GoerOneAuthController::class, 'register'])->middleware('throttle:goerone-signup');
+        Route::post('otp-verify', [GoerOneAuthController::class, 'otpverify'])->middleware('throttle:goerone-signup');
         Route::post('/users/deactivate', [GoerOneAuthController::class, 'deactivate']);
     });
 

@@ -17,6 +17,8 @@ class ReferralReportTest extends TestCase
         config(['database.default' => 'reports', 'database.connections.reports' => [
             'driver' => 'sqlite', 'database' => ':memory:',
         ]]);
+        DB::statement('CREATE TABLE redemption (AgencyID INTEGER, user_id INTEGER, status TEXT, order_amount NUMERIC, redemption_date TEXT)');
+        DB::statement('CREATE TABLE voucher_orders (customer_id INTEGER, status TEXT, total_amount NUMERIC, paid_at TEXT)');
         $this->travelTo(today()->setDate(2026, 12, 17));
         DB::statement('CREATE TABLE loyalty_card (card_id INTEGER, program_id INTEGER)');
         DB::statement('CREATE TABLE loyalty_program (program_id INTEGER, program_name, referral_coin, max_referral_account, is_active, referral_earn_type)');
@@ -31,12 +33,13 @@ class ReferralReportTest extends TestCase
         DB::statement('INSERT INTO incorporation_details (AgencyID,UserSysId,referral_user_id) VALUES (7,2,1),(7,3,1),(7,4,2),(7,5,2),(8,6,8)');
         DB::statement("INSERT INTO incorporation_details VALUES (7,1,NULL,'MYCODE12')");
         DB::statement('INSERT INTO user_card (AgencyID,user_id) VALUES (7,2),(7,2),(8,3),(8,6)');
+        (require database_path('migrations/2026_12_18_000001_create_referral_tracking.php'))->up();
     }
 
     private function loginAs(int $id, int $type): void
     {
-        Sanctum::actingAs((new User)->forceFill(['id' => $id, 'AgencyID' => 7, 'UserType' => $type,
-            'GoerOne' => DB::table('users')->where('id', $id)->value('GoerOne')]));
+        Sanctum::actingAs((new User)->forceFill(['id' => $id, 'AgencyID' => 7, 'UserType' => $type,'active'=>1,
+            'GoerOne' => DB::table('users')->where('id', $id)->value('GoerOne')]))->withAccessToken(new \Laravel\Sanctum\PersonalAccessToken(['name'=>'agency-admin']));
     }
 
     public function test_registration_code_requires_a_goerone_referrer_in_the_same_agency(): void
@@ -142,5 +145,86 @@ class ReferralReportTest extends TestCase
             ->assertJsonPath('data.rows.data.0.friend_name', 'Ana');
         $this->postJson($url, ['period' => 'custom', 'from' => '2026-12-17', 'to' => '2026-12-16'])
             ->assertUnprocessable();
+    }
+
+    public function test_personal_code_cannot_be_reused_for_campaign_even_with_case_difference(): void
+    {
+        $this->loginAs(7,1);
+        $this->postJson('/api/referrals/admin/campaigns',[
+            'type'=>'customer','owner'=>1,'code'=>'mycode12','recipient'=>'referee',
+            'friend_points'=>50,'starts'=>'2026-01-01','name'=>'Duplicate',
+        ])->assertUnprocessable()->assertJsonValidationErrors('code');
+        $this->assertSame(1,(int)\App\Services\ReferralService::resolve(7,'mycode12','9876543210')[0]);
+        $this->assertSame([null, null], \App\Services\ReferralService::resolve(8,'mycode12','9876543210'));
+    }
+
+    public function test_customer_codes_work_before_campaign_tables_are_installed(): void
+    {
+        config(['database.default' => 'legacy', 'database.connections.legacy' => [
+            'driver' => 'sqlite', 'database' => ':memory:',
+        ]]);
+        DB::statement('CREATE TABLE users (id INTEGER, AgencyID INTEGER, GoerOne INTEGER)');
+        DB::statement('CREATE TABLE incorporation_details (AgencyID INTEGER, UserSysId INTEGER, referral_code TEXT)');
+        DB::statement('INSERT INTO users VALUES (1,7,1)');
+        DB::statement('INSERT INTO incorporation_details VALUES (7,1,NULL)');
+        \App\Services\ReferralService::ensureCode(7, 1);
+        $code = DB::table('incorporation_details')->value('referral_code');
+        $this->assertSame(8, strlen($code));
+        $this->assertSame([1, null], \App\Services\ReferralService::resolve(7, $code, '9000000001'));
+        $this->assertSame([null, null], \App\Services\ReferralService::resolve(8, $code, '9000000001'));
+    }
+
+    public function test_first_transaction_counts_completed_purchases_after_activation_once(): void
+    {
+        DB::statement("UPDATE user_card SET activation_date='2026-12-17 10:00:00' WHERE user_id=2");
+        DB::statement("INSERT INTO user_card VALUES (7,3,4,'2026-12-17 10:00:00')");
+        DB::statement("INSERT INTO redemption VALUES
+            (7,2,'completed',100,'2026-12-17 14:00:00'),
+            (8,3,'completed',100,'2026-12-17 12:00:00'),
+            (7,3,'pending',100,'2026-12-17 13:00:00')");
+        DB::statement("INSERT INTO voucher_orders VALUES
+            (2,'paid',50,'2026-12-17 12:00:00'),
+            (3,'paid',50,'2026-12-17 09:00:00'),
+            (3,'paid',0,'2026-12-17 11:00:00'),
+            (3,'failed',50,'2026-12-17 13:00:00')");
+        $this->loginAs(1, 0);
+        $this->postJson('/api/referrals/summary', ['include_friends'=>true])->assertOk()
+            ->assertJsonPath('data.purchased', 2)->assertJsonPath('data.transacted', 1)
+            ->assertJsonPath('data.friends.0.first_transaction_at', '2026-12-17 12:00:00')
+            ->assertJsonPath('data.friends.1.first_transaction_at', null);
+        $this->loginAs(7, 1);
+        foreach (['transacted'=>2,'awaiting_transaction'=>3] as $status=>$buyer) {
+            $this->postJson('/api/report/referrals', ['period'=>'all','status'=>$status])->assertOk()
+                ->assertJsonPath('data.totals.transacted', 1)->assertJsonPath('data.totals.awaiting_transaction', 1)
+                ->assertJsonPath('data.rows.total', 1)->assertJsonPath('data.rows.data.0.id', $buyer);
+        }
+        DB::statement("INSERT INTO redemption VALUES (7,3,'completed',100,'2026-12-17 15:00:00')");
+        $this->postJson('/api/report/referrals', ['period'=>'all'])->assertOk()
+            ->assertJsonPath('data.totals.transacted', 2);
+        $this->assertSame(0, DB::table('reward_wallet')->count());
+    }
+
+    public function test_campaign_activity_dates_are_independent_of_reward_limits(): void
+    {
+        DB::table('referral_codes')->insert(['agency'=>7,'code'=>'TEST2026']);
+        DB::table('referral_campaigns')->insert([
+            'agency'=>7,'inviter'=>1,'name'=>'Holiday','code'=>'TEST2026','starts'=>'2026-01-01',
+            'inviter_points'=>25,'friend_points'=>0,'commission_paise'=>0,'created_by'=>7,
+        ]);
+        DB::table('incorporation_details')->where('UserSysId',2)->update(['referral_user_id'=>null]);
+        DB::table('referral_events')->insert([
+            'agency'=>7,'inviter'=>1,'buyer'=>2,'campaign_id'=>1,'state'=>'limit',
+            'activated_at'=>'2026-12-17 10:00:00','qualified_at'=>'2026-12-17 11:00:00',
+        ]);
+        $this->loginAs(7, 1);
+        $this->getJson('/api/referrals/admin?view=campaigns')->assertOk()
+            ->assertJsonPath('data.0.members',1)->assertJsonPath('data.0.converted',1)
+            ->assertJsonPath('data.0.rewarded',0);
+        $this->getJson('/api/referrals/admin?view=events&campaign=1')->assertOk()
+            ->assertJsonPath('data.0.first_transaction_at','2026-12-17 11:00:00');
+        $this->loginAs(1, 0);
+        $this->postJson('/api/referrals/summary', ['include_friends'=>true])->assertOk()
+            ->assertJsonPath('data.campaigns.0.members',1)->assertJsonPath('data.campaigns.0.transacted',1)
+            ->assertJsonPath('data.transacted',0);
     }
 }

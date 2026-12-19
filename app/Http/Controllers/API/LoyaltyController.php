@@ -31,6 +31,7 @@ use App\Services\NotifyMasterBellIcon;
 use App\Services\OtpService;
 use App\Services\OzilConnectOtpService;
 use App\Services\RewardService;
+use App\Services\ReferralService;
 use App\Services\Voucher\VoucherRedeemService;
 use App\Services\Voucher\WelcomeVoucherService;
 use Carbon\Carbon;
@@ -88,40 +89,6 @@ class LoyaltyController extends Controller
         }
 
         return 0;
-    }
-
-    public function StorePaymentcallback(Request $request)
-    {
-        $ref = $request->input('ref'); // map to your gateway's field name
-
-        DB::transaction(function () use ($request, $ref) {
-            $payment = StorePayment::where('reference', $ref)->lockForUpdate()->first();
-
-            if (! $payment || $payment->status === 'success') {
-                return; // unknown ref or duplicate callback (idempotent)
-            }
-
-            // 2. Verify amount matches what we stored
-            $paidAmount = (float) $request->input('order_amount');
-            if (abs($paidAmount - (float) $payment->amount) > 0.01) {
-                $payment->update([
-                    'status' => 'failed',
-                    'gateway_response' => $request->all(),
-                ]);
-
-                return;
-            }
-
-            $isSuccess = $request->input('status') === 'SUCCESS'; // map to gateway's value
-
-            $payment->update([
-                'status' => $isSuccess ? 'success' : 'failed',
-                'gateway_txn_id' => $request->input('gateway_txn_id'),
-                'payment_method' => $request->input('method'),
-                'gateway_response' => $request->all(),
-                'paid_at' => $isSuccess ? now() : null,
-            ]);
-        });
     }
 
     private function calculateReverse($intAmount, $percentAgencySTax)
@@ -531,9 +498,7 @@ class LoyaltyController extends Controller
                     $checkExist = LoyaltyUserCard::where('AgencyID', $user->AgencyID)
                         ->where('user_id', $user->id)->where('card_id', $card_id)->first();
                     if (empty($checkExist)) {
-                        $this->rewardService->creditMembershipReferral(
-                            $AgencyID, $UserSysId, $user->id, $LoyaltyProgram
-                        );
+                        app(ReferralService::class)->activate($AgencyID, $user->id, $LoyaltyProgram);
                         LoyaltyUserCard::where('AgencyID', $user->AgencyID)->where('user_id', $user->id)->update(['status' => 'inactive']);
                         $AddCard = LoyaltyUserCard::insertGetId($CreateData);
                     }
@@ -690,6 +655,9 @@ class LoyaltyController extends Controller
                 );
             }
 
+            $WalletBook = null;
+            $points_to_redeem = 0;
+            $storeCoinDebit = null;
             // Cash flag from API
             $isCash = (int) $request->input('is_cash', 0);
 
@@ -869,6 +837,7 @@ class LoyaltyController extends Controller
                                 $success = $redemption['success'] ?? 0;
                                 $message = isset($redemption['message']) ? $redemption['message'] : 0;
                                 if ($success == 1) {
+                                    $storeCoinDebit = $redemption['debit_entry'] ?? null;
                                     $BookingAmount = ($BookingAmount - ($points_to_redeem));
                                 }
                                 if ($success == 0) {
@@ -968,6 +937,11 @@ class LoyaltyController extends Controller
                         $redemption_id = $results[0]->redemption_id ?? 0;
 
                         if ($status === 'SUCCESS') {
+                            // Restore Laravel's transaction level if the procedure committed internally.
+                            if (!DB::connection()->getPdo()->inTransaction()) {
+                                DB::rollBack(0);
+                                DB::beginTransaction();
+                            }
                             if ($storeData && $storeData->vendortype == 1) {
 
                                 $RewardRedeem = [
@@ -1000,7 +974,37 @@ class LoyaltyController extends Controller
                                 $this->rewardService->addPointsTemp($RewardInsert);
                             }
 
-                            $this->StorePaymentcallback($request);
+                            $bill = StorePayment::where('AgencyID',$AgencyID)->where('store_id',$stores_id)
+                                ->where('customer_id',$user->id)->where('reference',$referneceNo)
+                                ->where('status','initiated')->lockForUpdate()->first();
+
+                            $completed = DB::table('redemption')->where('AgencyID', $AgencyID)
+                                ->where('user_id', $user->id)->where('stores_id', $stores_id)
+                                ->where('redemption_id', $redemption_id)->where('status', 'completed')
+                                ->where('order_amount','>',0)->first();
+                            $storeCash = $isCash === 1 && $authUser instanceof Store && (int) $authUser->id === (int) $stores_id;
+                            $matchedBill = $bill && $completed
+                                && ReferralService::paise((string) $bill->amount) === ReferralService::paise((string) $completed->order_amount);
+                            $customerPaid = $isCash === 0 && $authUser instanceof User && (
+                                isset($redm['voucher']) || ($matchedBill && (!empty($WalletBook['data']) || $points_to_redeem > 0))
+                                || (!$bill && $completed && (int) $authUser->id === (int) $user->id
+                                    && $storeData && (int) $storeData->vendortype !== 1
+                                    && ReferralService::directStorePaid($completed, (string) $referneceNo,
+                                        $WalletBook['data']->id ?? null, $storeCoinDebit->id ?? null))
+                            );
+                            if ($customerPaid && $matchedBill) {
+                                $bill->update(['status' => 'success', 'paid_at' => now(),
+                                    'gateway_response' => ['redemption_id' => $redemption_id]]);
+                            }
+                            if ($completed && ($storeCash || $customerPaid) && $storeData && (int)$storeData->vendortype !== 1
+                                && Store::where('AgencyID',$AgencyID)->where('id',$stores_id)->exists()) {
+                                app(ReferralService::class)->qualify(
+                                    $AgencyID, $user->id, $UserSysId, isset($redm['voucher']) ? 'voucher_redemption' : 'store_bill',
+                                    (string)$redemption_id, (string)$completed->order_amount
+                                );
+                            }
+
+                            DB::commit();
 
                             // bell notifications for the store
                             $notifier = app(NotifyMasterBellIcon::class);
@@ -1089,7 +1093,6 @@ class LoyaltyController extends Controller
                                 'httpStatus' => 500,
                             ],
                             'message' => 'Redemption processing failed',
-                            'error' => $e->getMessage(),
                         ]);
                     }
                 } else {

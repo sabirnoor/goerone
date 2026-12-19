@@ -5,6 +5,7 @@ namespace App\Http\Controllers\API;
 use App\Http\Controllers\Controller;
 use App\Models\incorporation_details;
 use App\Models\User;
+use App\Services\ReferralService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -99,13 +100,7 @@ class AuthController extends Controller
                 ],
                 'email'         => 'required|string|lowercase|email|max:255|unique:' . User::class,
                 'password'      => ['required', 'confirmed', Rules\Password::defaults()],
-                'referral_code' => [
-                    'nullable',
-                    'string',
-                    'size:8',
-                    Rule::exists(incorporation_details::class, 'referral_code')
-                        ->where(incorporation_details::goerOneReferralScope($AgencyID))
-                ],
+                'referral_code' => ['nullable', 'string'],
             ];
         }
         $validator = Validator::make($request->all(), $rules);
@@ -184,7 +179,7 @@ class AuthController extends Controller
                     }
 
                     // ❌ Email not found → create fresh account
-                    $referralCode = Str::upper(Str::random(8));
+                    DB::beginTransaction();
                     $referral_earning = 0;
                     $insertGetId = User::insertGetId([
                         'AgencyID' => $AgencyID,
@@ -200,7 +195,7 @@ class AuthController extends Controller
                         'active' => 1,
                         'WalletStatus' => 1,
                         'is_mobile' => $is_mobile,
-                        'password' => Hash::make($referralCode),
+                        'password' => Hash::make(Str::random(48)),
                         'created_at' =>  date('Y-m-d H:i:s'),
                         'updated_at' =>  date('Y-m-d H:i:s'),
                     ]);
@@ -213,7 +208,7 @@ class AuthController extends Controller
                         'email' => $request->email,
                         'VIPAgency' => isset($request->VIPAgency) ? $request->VIPAgency : 0,
                         'referral_user_id' => NULL,
-                        'referral_code' =>  $referralCode,
+                        'referral_code' => ReferralService::personal($AgencyID, $user->id),
                         'referral_earning' =>  $referral_earning,
                         'leadsource' => 15,
                         'onboarding_process' => 100,
@@ -262,10 +257,8 @@ class AuthController extends Controller
                     ]);
                 }
 
-                $referralCode = Str::upper(Str::random(8));
-                $referral_code = isset($request->referral_code) ? $request->referral_code : '';
-                $referral_user_id = $referral_code !== '' ? incorporation_details::where(incorporation_details::goerOneReferralScope($AgencyID))
-                    ->where('referral_code', $referral_code)->value('UserSysId') : null;
+                \Illuminate\Support\Facades\DB::beginTransaction();
+                [$referral_user_id,$campaign] = ReferralService::resolve($AgencyID,(string)$request->referral_code,(string)$request->mobile,true);
                 $referral_earning = 0;
                 $insertGetId = User::insertGetId([
                     'AgencyID' => $AgencyID,
@@ -294,7 +287,7 @@ class AuthController extends Controller
                     'email' => $request->email,
                     'VIPAgency' => isset($request->VIPAgency) ? $request->VIPAgency : 0,
                     'referral_user_id' => ($referral_user_id > 0) ? $referral_user_id : NULL,
-                    'referral_code' =>  $referralCode,
+                    'referral_code' => ReferralService::personal($AgencyID, $user->id),
                     'referral_earning' =>  $referral_earning,
                     'leadsource' => $leadsource,
                     'onboarding_process' => 10,
@@ -311,6 +304,7 @@ class AuthController extends Controller
                     'updated_at' =>  date('Y-m-d H:i:s'),
                 );
                 incorporation_details::insertGetId($InsertIncorpo);
+                ReferralService::register($AgencyID,$user->id,$campaign);
                 $token = $user->createToken('auth_token')->plainTextToken;
                 DB::commit();
 
@@ -370,12 +364,13 @@ class AuthController extends Controller
                 // ]);
             } catch (\Throwable $th) {
                 DB::rollback();
+                if ($th instanceof \Illuminate\Validation\ValidationException) throw $th;
                 return [
                     'status' => [
                         'success' => false,
                         'httpStatus' => 500,
                     ],
-                    'message' => $th->getMessage(),
+                    'message' => 'Unable to register.',
                 ];
             }
         }
@@ -455,7 +450,7 @@ class AuthController extends Controller
                     if ($user?->details?->RMUser) {
                         $user->details->RMUser->makeHidden(['details']);
                     }
-                    $token = $user->createToken('auth_token')->plainTextToken;
+                    $token = $user->createToken((int)$user->UserType === 1 ? 'agency-admin' : 'auth_token')->plainTextToken;
                     $carbon_date = Carbon::parse(Carbon::now());
                     $carbon_date->addHours(12);
 

@@ -41,6 +41,12 @@ return [
         'credentials' => env('FIREBASE_CREDENTIALS'),
     ],
 
+    'customer_test_otp' => [
+        'enabled' => env('GOERONE_TEST_OTP_ENABLED', false),
+        'mobile' => env('GOERONE_TEST_OTP_MOBILE'),
+        'code' => env('GOERONE_TEST_OTP_CODE'),
+    ],
+
     'ozilconnect' => [
         'url' => env('OZILCONNECT_API_URL'),
         'key' => env('OZILCONNECT_API_KEY'),

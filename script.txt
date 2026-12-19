@@ -1086,3 +1086,133 @@ ALTER TABLE store_payments
     ADD CONSTRAINT fk_store_payments_service_master FOREIGN KEY (service_id)
         REFERENCES service_masters (id) ON DELETE RESTRICT;
 
+
+-- 1. Check duplicate personal referral codes
+SELECT UPPER(TRIM(referral_code)) AS code, COUNT(*) AS total
+FROM incorporation_details
+WHERE TRIM(referral_code) <> ''
+GROUP BY UPPER(TRIM(referral_code))
+HAVING COUNT(*) > 1;
+
+-- Resolve duplicates before proceeding.
+
+-- 2. Referral codes
+CREATE TABLE referral_codes (
+    code VARCHAR(64) PRIMARY KEY,
+    agency BIGINT UNSIGNED NOT NULL,
+    owner BIGINT UNSIGNED NULL
+);
+
+INSERT INTO referral_codes (code, agency, owner)
+SELECT UPPER(TRIM(referral_code)), AgencyID, UserSysId
+FROM incorporation_details
+WHERE TRIM(referral_code) <> '';
+
+-- 3. Referral verifications
+CREATE TABLE referral_verifications (
+    digest CHAR(64) PRIMARY KEY,
+    expires_at TIMESTAMP NULL,
+    INDEX idx_referral_verifications_expires (expires_at)
+);
+
+-- 4. Referral influencers
+CREATE TABLE referral_influencers (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    agency BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    mobile VARCHAR(15) NOT NULL,
+    created_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    UNIQUE KEY uq_referral_influencer_agency_mobile (agency, mobile)
+);
+
+-- 5. Referral campaigns
+CREATE TABLE referral_campaigns (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    agency BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    code VARCHAR(64) NOT NULL,
+    inviter BIGINT UNSIGNED NULL,
+    influencer_id BIGINT UNSIGNED NULL,
+    inviter_points INT UNSIGNED NOT NULL,
+    friend_points INT UNSIGNED NOT NULL,
+    commission_paise BIGINT UNSIGNED NOT NULL,
+    max_rewards INT UNSIGNED NULL,
+    rewarded INT UNSIGNED NOT NULL DEFAULT 0,
+    programs JSON NULL,
+    starts DATE NOT NULL,
+    ends DATE NULL,
+    active TINYINT(1) NOT NULL DEFAULT 1,
+    created_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NULL,
+    updated_at TIMESTAMP NULL,
+
+    UNIQUE KEY uq_referral_campaign_code (code),
+    INDEX idx_referral_campaign_agency (agency),
+
+    CONSTRAINT fk_referral_campaign_code
+        FOREIGN KEY (code) REFERENCES referral_codes(code),
+
+    CONSTRAINT fk_referral_campaign_influencer
+        FOREIGN KEY (influencer_id) REFERENCES referral_influencers(id)
+);
+
+-- 6. Referral campaign changes
+CREATE TABLE referral_campaign_changes (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    campaign_id BIGINT UNSIGNED NOT NULL,
+    actor BIGINT UNSIGNED NOT NULL,
+    before_values JSON NOT NULL,
+    after_values JSON NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+
+    CONSTRAINT fk_referral_changes_campaign
+        FOREIGN KEY (campaign_id) REFERENCES referral_campaigns(id)
+);
+
+-- 7. Referral events
+CREATE TABLE referral_events (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    agency BIGINT UNSIGNED NOT NULL,
+    buyer BIGINT UNSIGNED NOT NULL,
+    campaign_id BIGINT UNSIGNED NULL,
+    inviter BIGINT UNSIGNED NULL,
+    inviter_points INT UNSIGNED NOT NULL DEFAULT 0,
+    friend_points INT UNSIGNED NOT NULL DEFAULT 0,
+    commission_paise BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    max_rewards INT UNSIGNED NULL,
+    program BIGINT UNSIGNED NULL,
+    state VARCHAR(255) NOT NULL DEFAULT 'membership',
+    activated_at TIMESTAMP(6) NULL,
+    kind VARCHAR(255) NULL,
+    reference VARCHAR(100) NULL,
+    amount DECIMAL(16,2) NULL,
+    qualified_at TIMESTAMP(6) NULL,
+    operator BIGINT UNSIGNED NULL,
+    created_at TIMESTAMP NULL,
+    updated_at TIMESTAMP NULL,
+
+    UNIQUE KEY uq_referral_event_agency_buyer (agency, buyer),
+    UNIQUE KEY uq_referral_event_agency_kind_reference (agency, kind, reference),
+
+    CONSTRAINT fk_referral_events_campaign
+        FOREIGN KEY (campaign_id) REFERENCES referral_campaigns(id)
+);
+
+-- 8. Referral payments
+CREATE TABLE referral_payments (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    agency BIGINT UNSIGNED NOT NULL,
+    influencer_id BIGINT UNSIGNED NOT NULL,
+    amount_paise BIGINT UNSIGNED NOT NULL,
+    reference VARCHAR(80) NOT NULL,
+    method VARCHAR(255) NOT NULL,
+    paid_on DATE NOT NULL,
+    created_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+
+    UNIQUE KEY uq_referral_payment_agency_reference (agency, reference),
+
+    CONSTRAINT fk_referral_payments_influencer
+        FOREIGN KEY (influencer_id) REFERENCES referral_influencers(id)
+);
