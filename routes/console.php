@@ -16,6 +16,14 @@ Artisan::command('inspire', function () {
 
 Schedule::call(fn () => NotifyMasterBellIcon::prune())->daily();
 
+Schedule::command('swipes:prune')
+    ->dailyAt('02:00')
+    ->timezone('Asia/Kolkata')
+    ->withoutOverlapping(120)
+    ->onOneServer()
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/swipe-cleanup.log'));
+
 Schedule::command('settlement:generate')
     ->dailyAt('02:00')
     ->timezone('Asia/Kolkata')

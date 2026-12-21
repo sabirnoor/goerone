@@ -21,6 +21,7 @@ use App\Models\RewardWallet;
 use App\Models\Store;
 use App\Models\StorePayment;
 use App\Models\StoresMapping;
+use App\Services\StoreSwipeService;
 use App\Models\User;
 use App\Models\Users;
 use App\Models\Vouchers;
@@ -101,6 +102,69 @@ class LoyaltyController extends Controller
         return ['NetPrice' => $NetPrice, 'TaxAmount' => $TaxAmount];
     }
 
+    private const DISCOUNT_RULE = 'regex:/^[0-9]{1,12}(\.[0-9]{1,2})?$/';
+
+    private const SWIPE_RULES = [
+        'ref' => 'required|string|max:100',
+        'store_id' => 'required|integer|min:1',
+        'order_amount' => 'required|integer|min:1|max:2147483647',
+        'reward_id' => 'nullable|integer|min:1',
+        'expected_discount' => ['sometimes', 'required', self::DISCOUNT_RULE],
+        'expected_reward_eligible' => 'sometimes|boolean',
+    ];
+
+    public function swipeEligibility(Request $request, StoreSwipeService $swipes)
+    {
+        $actor = $request->user();
+        $cash = $actor instanceof Store;
+        $data = $request->validate([
+            'store_id' => 'required|integer|min:1',
+            'user_id' => $cash ? 'required|integer|min:1' : 'prohibited',
+            'expected_customer_id' => $cash ? 'prohibited' : 'sometimes|required|integer|min:1',
+            'reserve' => 'sometimes|boolean',
+        ]);
+        // The preview ID is only an assertion. Never use it to choose the customer.
+        if (isset($data['expected_customer_id']) && (int) $data['expected_customer_id'] !== (int) $actor->id) {
+            return response()->json([
+                'status' => ['success' => false, 'httpStatus' => 409],
+                'code' => 'CUSTOMER_SESSION_MISMATCH',
+                'message' => 'Your customer session changed. Reopen this customer from Admin.',
+            ], 409)->header('Cache-Control', 'private, no-store');
+        }
+        $reserve = $request->boolean('reserve');
+        if ($cash) {
+            abort_unless(!$reserve && (int) $actor->id === (int) $data['store_id'], 403);
+            $customer = User::where('AgencyID', $actor->AgencyID)->where('active', 1)
+                ->whereIn('UserType', [0, 2])->findOrFail($data['user_id']);
+        } else {
+            $customer = $actor;
+        }
+        abort_unless($customer instanceof User && in_array((int) $customer->UserType, [0, 2], true)
+            && (int) $customer->active === 1, 403);
+        $store = Store::live()->where('AgencyID', $customer->AgencyID)->findOrFail($data['store_id']);
+        if ($reserve) {
+            $input = $request->validate([
+                'expected_discount' => ['required', self::DISCOUNT_RULE],
+                'expected_reward_eligible' => 'required|boolean',
+            ] + self::SWIPE_RULES);
+            $quote = $swipes->synchronized($store, $customer, fn () => $swipes->checkout($store, $customer, $input, true));
+            $state = $quote['state'] + [
+                'discount' => $quote['discount'],
+                'reserved_until' => $quote['expires']
+                    ? Carbon::parse($quote['expires'])->toIso8601String() : null,
+            ];
+        } else {
+            $state = $swipes->eligibility($store, $customer);
+        }
+
+        if ($cash) {
+            $state = $swipes->storeView($state);
+        }
+
+        return response()->json(['status' => ['success' => true, 'httpStatus' => 200], 'data' => $state])
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function redeemReward(Request $request)
     {
         // Keep the authenticated account separate from the customer being charged.
@@ -115,7 +179,7 @@ class LoyaltyController extends Controller
 
         // A Store model does not have UserType. In that case resolve the customer
         // from the authenticated store's agency and the supplied user_id.
-        $isStore = ! isset($authUser->UserType);
+        $isStore = $authUser instanceof Store;
 
         if ($isStore) {
             $AgencyID = (int) $authUser->AgencyID;
@@ -236,6 +300,34 @@ class LoyaltyController extends Controller
             ], 422);
         }
 
+        if ((int) $request->mep === 1) {
+            abort_if($isStore || (int) $request->rdm !== 0, 403);
+            return $this->processRedemption($request, $user, $AgencyID, $UserSysId, $agencyUser, null, null);
+        }
+
+        $input = $request->validate(self::SWIPE_RULES + [
+            'is_cash' => 'sometimes|boolean',
+            'storeToken' => 'nullable|string',
+        ]);
+        abort_unless($user instanceof User && in_array((int) $user->UserType, [0, 2], true)
+            && (int) $user->active === 1 && $isStore === $request->boolean('is_cash'), 403);
+        abort_if($isStore && (int) $authUser->id !== (int) $input['store_id'], 403);
+        $store = Store::live()->where('AgencyID', $AgencyID)->findOrFail($input['store_id']);
+        if ($request->filled('storeToken')) {
+            $token = PersonalAccessToken::findToken($request->storeToken);
+            abort_unless($token && $token->tokenable instanceof Store && $token->tokenable->is($store), 403);
+        }
+
+        $swipes = app(StoreSwipeService::class);
+        return $swipes->synchronized($store, $user, function () use ($swipes, $input, $store, $request, $user, $AgencyID, $UserSysId, $agencyUser) {
+            $quote = $swipes->checkout($store, $user, $input);
+            return $this->processRedemption($request, $user, $AgencyID, $UserSysId, $agencyUser, $store, $quote);
+        });
+    }
+
+    private function processRedemption(Request $request, User $user, int $AgencyID, int $UserSysId, $agencyUser, ?Store $storeData, ?array $quote)
+    {
+        $authUser = $request->user();
         DB::beginTransaction();
         try {
 
@@ -566,44 +658,16 @@ class LoyaltyController extends Controller
 
             $referneceNo = $request->ref ?? null;
 
-            if (empty($request->storeToken) && ! empty($request->store_id)) {
-                $store = Store::where('AgencyID', $AgencyID)->where('id', $request->store_id)->first();
-                $token = $store->createToken('store-token')->plainTextToken;
-                $request->merge(['storeToken' => $token]);
-                // $request->merge(['storeToken' => '131|6q2oe0Ok0LHJlu50FTVEeFcUCqu0rzzJeuJMd3nfc9533c6d']);
+            if (!$storeData || !$quote) {
+                DB::rollBack();
+                return response()->json(['message' => 'Membership already active.'], 409);
             }
-
-            $accessToken = PersonalAccessToken::findToken($request->storeToken);
-            if (! $accessToken) {
-                return response()->json([
-                    'status' => [
-                        'success' => false,
-                        'httpStatus' => 401,
-                    ],
-                    'message' => 'Unauthorized Store',
-                ]);
+            if (DB::transactionLevel() === 0) {
+                DB::beginTransaction();
             }
-            $TotalReddemPass = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('referneceNo', $referneceNo)->where('stores_id', $accessToken->tokenable_id)->count();
-            if ($TotalReddemPass > 0) {
-                return response()->json([
-                    'status' => [
-                        'success' => false,
-                        'httpStatus' => 4001,
-                    ],
-                    'message' => 'Redemption already processed.',
-                ]);
-            }
-
-            // Keep the agency and system actor resolved at the start of the request.
-            $Reward = LoyaltyReward::select('*')->where('AgencyID', $AgencyID)->where('reward_id', $request->reward_id)->first();
-            $result = [];
-
-            if (! empty($Reward)) {
-                $result = calculateRewardDiscount(($request->order_amount ?? 0), $Reward->toArray());
-            } else {
-                $Reward = LoyaltyReward::select('*')->where('AgencyID', $AgencyID)->where('isdefault', 1)->first();
-                $request->merge(['reward_id' => $Reward->reward_id ?? 0]);
-            }
+            $Reward = $quote['reward'];
+            $result = $quote['pricing'];
+            $request->merge(['reward_id' => $Reward->reward_id ?? 0]);
 
             $rewardtype = isset($Reward->rewardtype) ? $Reward->rewardtype : 0;
             $ordervalue = isset($Reward->ordervalue) ? $Reward->ordervalue : 0;
@@ -621,24 +685,21 @@ class LoyaltyController extends Controller
             } else {
                 $rewardEarns = 0;
             }
+            if (!$quote['state']['reward_eligible']) {
+                $rewardEarns = 0;
+            }
             if ($rewardEarns > $max_reward_value) {
                 $rewardEarns = $max_reward_value;
             }
 
             if (! empty($voucher_code)) {
-                $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $accessToken->tokenable_id, null, (float) $request->order_amount, $referneceNo);
+                $dsdsds = app(VoucherRedeemService::class)->validate($user, $voucher_code, ($request->order_amount - $discountCust), $storeData->id, null, (float) $request->order_amount, $referneceNo);
             }
 
             $request->merge(['discount' => $discount]);
             $request->merge(['user_id' => $user->id]);
             $request->merge(['card_id' => $card_id]);
             $request->merge(['status' => 'SUCCESS']);
-            $accessToken->load(['tokenable' => function ($query) {
-                $query->select('id', 'store_name', 'email', 'OTPAllowed', 'swipelimit', 'monthlyswipe', 'FaceRecognition', 'noOfPass', 'vendortype', 'event_date', 'rewardrequired', 'platform_fee_payer',
-                    'platform_fee'); // Add store fields
-            }]);
-            $storeData = $accessToken->tokenable;
-
             $pgFee = 0;
             // Calculate platform fee only when PG fee is applicable
             if (
@@ -658,7 +719,7 @@ class LoyaltyController extends Controller
             $WalletBook = null;
             $points_to_redeem = 0;
             $storeCoinDebit = null;
-            // Cash flag from API
+            // The authenticated actor and cash mode have already been matched.
             $isCash = (int) $request->input('is_cash', 0);
 
             $TotalRewardEarning = RewardEarn::TotalRewardEarning($user, ['user_id' => $request->user_id]);
@@ -678,8 +739,8 @@ class LoyaltyController extends Controller
                         'message' => 'This event has already expired',
                     ]);
                 }
-                $TotalReddemPass = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('stores_id', $accessToken->tokenable_id)->count();
-                $Isredeem = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('user_id', $request->user_id)->where('stores_id', $accessToken->tokenable_id)->count();
+                $TotalReddemPass = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('stores_id', $storeData->id)->count();
+                $Isredeem = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('user_id', $request->user_id)->where('stores_id', $storeData->id)->count();
 
                 if ($TotalReddemPass >= $storeData->noOfPass) {
                     return response()->json([
@@ -711,30 +772,6 @@ class LoyaltyController extends Controller
                 }
             }
 
-            if ($storeData && $storeData->swipelimit == 1) {
-                $todayCount = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('user_id', $request->user_id)->where('stores_id', $accessToken->tokenable_id)->whereDate('redemption_date', Carbon::today())->count();
-                $yearCount = LoyaltyRedemption::where('AgencyID', $AgencyID)->where('user_id', $request->user_id)->where('stores_id', $accessToken->tokenable_id)->whereYear('redemption_date', Carbon::now()->year)->count();
-                $TotalUsed = ($todayCount + $yearCount);
-                if ($storeData->vendortype == 1 && $TotalUsed >= $storeData->noOfPass) {
-                    return response()->json([
-                        'status' => [
-                            'success' => false,
-                            'httpStatus' => 403,
-                        ],
-                        'message' => 'No more pass available',
-                    ]);
-                }
-                if (($todayCount >= $storeData->monthlyswipe) || ($yearCount >= $storeData->monthlyswipe)) {
-                    return response()->json([
-                        'status' => [
-                            'success' => false,
-                            'httpStatus' => 403,
-                        ],
-                        'message' => 'We have detected that your limit has exceeded the maximum allowed number of swipes/transactions at this store/events',
-                    ]);
-                }
-            }
-
             // if ($storeData && $storeData->OTPAllowed == 1) {
             //     $otp = !empty($request->otp) ? $request->otp : 0;
             //     $verified = $this->otpService->verifyOtp($user, $request->phone, $otp);
@@ -743,11 +780,9 @@ class LoyaltyController extends Controller
             // }
 
             if ($verified) {
-                // $checkReward = StoresMapping::where('AgencyID', $AgencyID)->where('reward_id', $request->reward_id)
-                //     ->where('stores_id', $accessToken->tokenable_id)->where('isdelete', 0)->first();
-                $stores_id = ! empty($accessToken->tokenable_id) ? $accessToken->tokenable_id : 0;
+                $stores_id = (int) $storeData->id;
 
-                if ($accessToken && $stores_id > 0) {
+                if ($stores_id > 0) {
                     // Verify the card belongs to the user
                     $cardExists = DB::table('user_card')
                         ->where(function ($query) use ($user) {
@@ -796,7 +831,7 @@ class LoyaltyController extends Controller
                         // voucher comes off first, coins apply on what is left
                         $redm = [];
                         if (! empty($voucher_code)) {
-                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $accessToken->tokenable_id, null, (float) $request->order_amount, $referneceNo);
+                            $validate = app(VoucherRedeemService::class)->validate($user, $voucher_code, $BookingAmount, $storeData->id, null, (float) $request->order_amount, $referneceNo);
                             $redm = app(VoucherRedeemService::class)->redeem(
                                 $user,
                                 $voucher_code,
@@ -1004,6 +1039,10 @@ class LoyaltyController extends Controller
                                 );
                             }
 
+                            app(StoreSwipeService::class)->record(
+                                $storeData, $user, $referneceNo, (int) $request->order_amount,
+                                $request->reward_id ?: null, $quote, (int) $redemption_id, $rewardEarns > 0 || $discountCust > 0
+                            );
                             DB::commit();
 
                             // bell notifications for the store
@@ -1065,6 +1104,9 @@ class LoyaltyController extends Controller
                                     'card_id' => $request->card_id,
                                     'reward_id' => $request->reward_id,
                                     'StoreId' => $stores_id,
+                                    'swipe' => $isCash ? app(StoreSwipeService::class)->storeView($quote['state']) : $quote['state'],
+                                    'reward_applied' => $rewardEarns > 0 || $discountCust > 0,
+                                    'offer_discount' => $quote['discount'],
                                 ],
                                 'voucher' => $redm ?? [],
                                 'mep' => $request->mep ?? 0,
@@ -1124,7 +1166,7 @@ class LoyaltyController extends Controller
                     'success' => false,
                     'httpStatus' => 500,
                 ],
-                'message' => $e->getMessage(),
+                'message' => 'Unable to complete redemption. Check your payment status before retrying.',
             ], 400);
         }
     }
@@ -1132,6 +1174,7 @@ class LoyaltyController extends Controller
     public function redeemRewardDetails(Request $request)
     {
         $user = $request->user();
+        abort_unless($user instanceof User && in_array((int) $user->UserType, [0, 2], true), 403);
         $AgencyID = $request->user()->UserType == 1 ? $request->user()->id : $request->user()->AgencyID;
 
         $validator = Validator::make($request->all(), [
@@ -1197,7 +1240,7 @@ class LoyaltyController extends Controller
 
             $BalanceTemp = $this->rewardService->getCustomerNetBalanceTemp($request->user()->id, $AgencyID, $referneceNo);
             $Balance = $this->rewardService->getCRTranByReference($request->user(), $referneceNo, $AgencyID);
-            $BalanceDR = $this->rewardService->getPaymentReference($referneceNo, $AgencyID);
+            $BalanceDR = $this->rewardService->getPaymentReference($referneceNo, $AgencyID, (int) $user->id);
             $convertedData = [];
             if ($BalanceDR) {
                 $convertedData = [
@@ -1290,6 +1333,9 @@ class LoyaltyController extends Controller
                 'cashback_status' => ($BalanceTemp > 0) ? false : true,
                 'cashback' => ($BalanceTemp > 0) ? $BalanceTemp : $Balance,
                 'data' => $ReddemPass,
+                'swipe_result' => $ReddemPass ? app(StoreSwipeService::class)->result(
+                    $user, (int) $ReddemPass->stores_id, $referneceNo, (int) $ReddemPass->redemption_id
+                ) : null,
                 'transactions' => ! empty($walletTransactions) ? $walletTransactions : $convertedData,
                 'payment' => empty($walletTransactions) ? false : true,
                 'rdm' => empty($ReddemPass) ? false : true,

@@ -787,16 +787,12 @@ class RewardService
             ->with(['payer', 'payee'])
             ->get();
     }
-    public function getPaymentReference(string $txnRef, int $AgencyID)
+    public function getPaymentReference(string $txnRef, int $AgencyID, int $customerId)
     {
         return RewardWallet::where('ReferenceNo', $txnRef)->where('type', 'DR')
-            ->where(function ($q) use ($AgencyID) {
-                if ($AgencyID > 0) {
-                    $q->where('AgencyID', $AgencyID);
-                }
-            })
-            ->first();
+            ->where('AgencyID', $AgencyID)->where('payer_id', $customerId)->first();
     }
+
     public function getDRTranByReference(string $txnRef, int $AgencyID)
     {
         $latestEntry = RewardWallet::where('AgencyID', $AgencyID)->where('ReferenceNo', $txnRef)

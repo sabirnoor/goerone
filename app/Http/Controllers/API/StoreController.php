@@ -255,6 +255,14 @@ class StoreController extends Controller
                     ]);
                 }
 
+                if ((int) $request->user()->UserType === 1) {
+                    $sharedRules += [
+                        'swipelimit' => 'sometimes|boolean',
+                        'monthlyswipe' => 'exclude_unless:swipelimit,1|required|integer|min:1|max:2147483647',
+                        'swipeinyear' => 'exclude_unless:swipelimit,1|required|integer|min:1|max:2147483647',
+                    ];
+                }
+
                 // Bank details.
                 $hasBankInput = $request->user()->UserType != 1
                     && $request->has('bank_account_number');
@@ -502,15 +510,6 @@ class StoreController extends Controller
                     'rewardrequired' => isset($request->rewardrequired)
                         ? (int) $request->rewardrequired
                         : 0,
-                    'swipelimit' => isset($request->swipelimit)
-                        ? (int) $request->swipelimit
-                        : 0,
-                    'swipeinyear' => isset($request->swipeinyear)
-                        ? (int) $request->swipeinyear
-                        : 0,
-                    'monthlyswipe' => isset($request->monthlyswipe)
-                        ? (int) $request->monthlyswipe
-                        : 0,
                     'OTPAllowed' => isset($request->OTPAllowed)
                         ? (int) $request->OTPAllowed
                         : 0,
@@ -573,6 +572,12 @@ class StoreController extends Controller
                     ]);
                 }
 
+                if ((int) $request->user()->UserType === 1 && ($request->has('swipelimit') || !$storeId)) {
+                    $limited = $request->boolean('swipelimit');
+                    $storeData['swipelimit'] = (int) $limited;
+                    $storeData['monthlyswipe'] = $limited ? (int) $request->monthlyswipe : 0;
+                    $storeData['swipeinyear'] = $limited ? (int) $request->swipeinyear : 0;
+                }
                 $storeData = array_merge($storeData, $vm['fields']);
 
                 // GST number.
@@ -1199,8 +1204,8 @@ class StoreController extends Controller
                 );
             }
 
-            if ($payment->service_id && $payment->customer_id && (int) $payment->customer_id !== (int) $request->user()->id) {
-                return response()->json(['message' => 'Another customer has started this service bill.'], 409);
+            if ($payment->customer_id && (int) $payment->customer_id !== (int) $request->user()->id) {
+                return response()->json(['message' => 'Another customer has started this bill.'], 409);
             }
 
             $payment->update([

@@ -28,6 +28,21 @@ class NotifyMasterBellIcon
 
     private const HIDDEN_FROM_STORES = ['cashback_released', 'cashback_rejected'];
 
+    private function pendingStoreTemplate(array $data): string
+    {
+        if (! isset($data['customer'], $data['ref'])) {
+            return 'Cashback is pending approval.';
+        }
+
+        // Never substitute an amount to satisfy a stale store template.
+        $template = config('notification_master.types.cashback_pending.message');
+        if (! is_string($template) || str_contains(str_replace(['{customer}', '{ref}'], '', $template), '{')) {
+            return 'Cashback for {customer} (Ref {ref}) is pending approval.';
+        }
+
+        return $template;
+    }
+
     private function pendingStoreData(array $data): array
     {
         return array_intersect_key($data, array_flip(['customer', 'ref', 'redemption_id', 'by_store']));
@@ -38,7 +53,7 @@ class NotifyMasterBellIcon
     {
         if ($row->recipient_type === self::STORE && $row->type === 'cashback_pending') {
             $row->data = $this->pendingStoreData($row->data ?? []);
-            $row->message = $this->render(config('notification_master.types.cashback_pending.message'), $row->data);
+            $row->message = $this->render($this->pendingStoreTemplate($row->data), $row->data);
         }
     }
 
@@ -92,6 +107,7 @@ class NotifyMasterBellIcon
 
             if ($recipientType === self::STORE && $type === 'cashback_pending') {
                 $payload = $this->pendingStoreData($payload);
+                $definition['message'] = $this->pendingStoreTemplate($payload);
             }
 
             $actionUrl = $payload['action_url']

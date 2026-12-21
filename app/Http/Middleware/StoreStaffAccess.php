@@ -27,7 +27,7 @@ class StoreStaffAccess
     private const MAP = [
         'dashboard' => ['store-staff/payments'],
         'notifications' => ['notifications', 'notifications/*', 'push/register', 'push/test'],
-        'cash_accept' => ['loyalty/validate-customer', 'loyalty/redeem', 'sms/sendotp', 'sms/verifyotp'],
+        'cash_accept' => ['loyalty/swipe-eligibility', 'loyalty/validate-customer', 'loyalty/redeem', 'sms/sendotp', 'sms/verifyotp'],
         'create_bill' => ['service-master/active', 'voucher/voucher-validate', 'voucher/voucher-redemption'],
         'support' => ['support/options', 'support/rm', 'support/dashboard', 'support/tickets', 'support/tickets/*'],
         // 'my_qr' and 'pending_rewards': add their endpoints here once confirmed (see notes).

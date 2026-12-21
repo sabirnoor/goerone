@@ -1216,3 +1216,26 @@ CREATE TABLE referral_payments (
     CONSTRAINT fk_referral_payments_influencer
         FOREIGN KEY (influencer_id) REFERENCES referral_influencers(id)
 );
+
+CREATE TABLE `store_swipe_checkouts` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `agency_id` BIGINT UNSIGNED NOT NULL,
+    `store_id` BIGINT UNSIGNED NOT NULL,
+    `customer_id` BIGINT UNSIGNED NOT NULL,
+    `reference` VARCHAR(100) NOT NULL,
+    `reward_id` BIGINT UNSIGNED NULL,
+    `bill_amount` DECIMAL(15,2) NOT NULL,
+    `discount` DECIMAL(15,2) NOT NULL,
+    `reason_code` VARCHAR(32) NOT NULL,
+    `expires_at` DATETIME NOT NULL,
+    `redemption_id` BIGINT UNSIGNED NULL,
+    `reward_applied` TINYINT(1) NULL,
+    `created_at` TIMESTAMP NULL DEFAULT NULL,
+    `updated_at` TIMESTAMP NULL DEFAULT NULL,
+
+    PRIMARY KEY (`id`),
+
+    UNIQUE KEY `swipe_reference` (`agency_id`, `store_id`, `reference`),
+
+    KEY `swipe_holds` (`agency_id`, `store_id`, `customer_id`, `expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
