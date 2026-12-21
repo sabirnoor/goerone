@@ -26,6 +26,22 @@ class NotifyMasterBellIcon
 
     public const CUSTOMER = 'customer';
 
+    private const HIDDEN_FROM_STORES = ['cashback_released', 'cashback_rejected'];
+
+    private function pendingStoreData(array $data): array
+    {
+        return array_intersect_key($data, array_flip(['customer', 'ref', 'redemption_id', 'by_store']));
+    }
+
+    // Older notifications contain the amount in both the rendered message and the payload.
+    public function redactStoreCashback(NotificationMaster $row): void
+    {
+        if ($row->recipient_type === self::STORE && $row->type === 'cashback_pending') {
+            $row->data = $this->pendingStoreData($row->data ?? []);
+            $row->message = $this->render(config('notification_master.types.cashback_pending.message'), $row->data);
+        }
+    }
+
     /**
      * Resolve who the authenticated account is. Follows the existing convention:
      * a Store model has no UserType; users.UserType 1 = admin, 4 = staff, anything else = customer.
@@ -62,12 +78,20 @@ class NotifyMasterBellIcon
         ?string $dedupeKey = null,
         bool $push = true
     ): ?NotificationMaster {
+        if ($recipientType === self::STORE && in_array($type, self::HIDDEN_FROM_STORES, true)) {
+            return null;
+        }
+
         try {
             $definition = config("notification_master.types.$type");
             if (! $definition) {
                 Log::warning("NotifyMasterBellIcon: unknown notification type [$type]");
 
                 return null;
+            }
+
+            if ($recipientType === self::STORE && $type === 'cashback_pending') {
+                $payload = $this->pendingStoreData($payload);
             }
 
             $actionUrl = $payload['action_url']
@@ -156,6 +180,9 @@ class NotifyMasterBellIcon
             $this->onlyUnread($query, $user, $staff);
         }
         $page = $query->paginate($perPage);
+        foreach ($page as $row) {
+            $this->redactStoreCashback($row);
+        }
 
         if ($staff) {
             $reads = DB::table('store_staff_notification_reads')
@@ -233,6 +260,10 @@ class NotifyMasterBellIcon
         [$type, $id] = self::recipientFor($user);
 
         $query = NotificationMaster::where('recipient_type', $type)->where('recipient_id', $id);
+
+        if ($type === self::STORE) {
+            $query->whereNotIn('type', self::HIDDEN_FROM_STORES);
+        }
 
         if ($staff) {
             // only what happened since this person joined, and no support tickets without the support permission

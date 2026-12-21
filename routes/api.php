@@ -390,6 +390,7 @@ Route::middleware('apiKey')->group(function () {
         Route::post('/show/{id}', [StoreSettlementController::class, 'show'])->whereNumber('id');
         Route::post('/{id}/mark-paid', [StoreSettlementController::class, 'markPaid'])->whereNumber('id');
         Route::post('/{id}/partial-payment', [StoreSettlementController::class, 'partialPayment'])->whereNumber('id');
+        Route::post('/{id}/payout-bank', [StoreSettlementController::class, 'payoutBank'])->whereNumber('id');
     });
 
 });

@@ -1023,7 +1023,6 @@ class LoyaltyController extends Controller
 
                             if ($rewardEarns > 0) {
                                 $notifier->send('cashback_pending', 'store', (int) $stores_id, (int) $AgencyID, [
-                                    'cashback' => (float) $rewardEarns,
                                     'customer' => $custName,
                                     'ref' => $referneceNo,
                                     'redemption_id' => $redemption_id,

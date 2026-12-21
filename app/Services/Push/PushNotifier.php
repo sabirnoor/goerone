@@ -56,6 +56,7 @@ class PushNotifier
         try {
             $n = NotificationMaster::find($notificationId);   // gone = rolled back
             if (!$n) return;
+            app(\App\Services\NotifyMasterBellIcon::class)->redactStoreCashback($n);
 
             $data = is_array($n->data) ? $n->data : [];
             $extra = ['type' => (string) $n->type, 'notification_id' => (string) $n->id, 'action_url' => (string) ($n->action_url ?? '')];

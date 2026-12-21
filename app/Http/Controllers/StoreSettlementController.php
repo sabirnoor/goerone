@@ -247,10 +247,31 @@ class StoreSettlementController extends Controller
         ];
     }
 
+    public function payoutBank(Request $request, $id)
+    {
+        $admin = $request->user();
+        abort_unless($admin && (int) $admin->UserType === 1, 403);
+
+        $settlement = StoreSettlements::where('AgencyID', $admin->id)
+            ->whereIn('status', ['pending', 'partial'])
+            ->where('direction', 'store_receives')
+            ->where('calc_version', '>=', 2)
+            ->findOrFail($id);
+
+        $fields = [
+            'bank_account_holder_name', 'bank_account_number', 'bank_ifsc',
+            'bank_name', 'bank_branch', 'bank_account_type',
+        ];
+        $store = $settlement->store()->where('AgencyID', $admin->id)->firstOrFail($fields);
+
+        return response()->json($store->only($fields))->header('Cache-Control', 'private, no-store');
+    }
+
     public function show(Request $request, $id)
     {
         $query = StoreSettlements::with([
-            'store',
+            'store' => fn ($store) => $store->where('AgencyID', $this->agencyId($request->user()))
+                ->select('id', 'store_name', 'email', 'phone', 'type', 'contact_name'),
             'items.redemption',
             'payments',
         ]);

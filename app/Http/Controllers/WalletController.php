@@ -451,8 +451,12 @@ class WalletController extends Controller
             if ($authUser instanceof Store) {
                 $validated['store_id'] = $request->user()->id ?? 0;
             }
-            return DB::transaction(function () use ($validated, $perPage) {
+            return DB::transaction(function () use ($validated, $perPage, $authUser) {
                 $result = $this->rewardService->getCustomerLedgerTemp($validated['customer_id'] ?? null, $validated['AgencyID'], $perPage, $validated);
+                if ($authUser instanceof Store) {
+                    $result->getCollection()->each->makeHidden(['points', 'balance_points', 'amount', 'running_balance']);
+                    unset($result->balance_summary);
+                }
                 return response()->json([
                     'status' => [
                         'success' => true,
@@ -643,24 +647,6 @@ class WalletController extends Controller
                     }
 
                     $result = $card ? ['scratch_card_id' => $card->id, 'expires_at' => $card->expires_at->toDateTimeString()] : null;
-                }
-
-                // Tell the store only when someone else processed it (a store approving its own entry needs no notice)
-                if (!($request->user() instanceof Store)) {
-                    $notifyStoreId = $sale->id;
-                    if ($notifyStoreId) {
-                        $customer = User::without('details', 'agency', 'symbal')->find($lockedRow->payee_id);
-                        $custName = trim(($customer->fname ?? '') . ' ' . ($customer->lname ?? '')) ?: ($customer->name ?? 'Customer');
-                        $notifyType = ((int) $is_rejected === 1) ? 'cashback_rejected' : 'cashback_released';
-
-                        app(NotifyMasterBellIcon::class)->send($notifyType, 'store', (int) $notifyStoreId, (int) $AgencyID, [
-                            'cashback'      => (float) ($lockedRow->points ?? 0),
-                            'customer'      => $custName,
-                            'ref'           => $lockedRow->ReferenceNo,
-                            'redemption_id' => $lockedRow->redemption_id,
-                            'remarks'       => $remarks,
-                        ], $notifyType . ':' . $request->ledger_id);
-                    }
                 }
 
                 return response()->json([

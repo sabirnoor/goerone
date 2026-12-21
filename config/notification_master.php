@@ -37,7 +37,7 @@ return [
 
         'cashback_pending' => [
             'title'      => 'Cashback pending',
-            'message'    => '₹{cashback} cashback for {customer} (Ref {ref}) is pending approval.',
+            'message'    => 'Cashback for {customer} (Ref {ref}) is pending approval.',
             'action_url' => '/store-panel/reward-pending-ledger',
         ],
 
