@@ -175,22 +175,36 @@ class TicketWorkflow
         DB::afterCommit(fn () => SupportNotifier::notify('resolved', $t, ['by' => $a]));
     }
 
-    /** Closure conditions: must be Resolved, with resolution details, and (if configured) admin-approved. */
-    public static function close(SupportActor $a, T $t, ?string $remarks, bool $auto = false): void
+    public static function close(SupportActor $a, T $t, ?string $remarks): void
     {
-        if (!$auto) {
-            $own = $a->isRequester() && SupportAccess::visible($a)->where('support_tickets.id', $t->id)->exists();
-            if (!$own) self::work($a, $t);
-        }
+        $own = $a->isRequester() && SupportAccess::visible($a)->where('support_tickets.id', $t->id)->exists();
+        if (!$own) self::work($a, $t);
+        DB::transaction(fn () => self::finishClose($a, $t, $remarks ?: null));
+    }
+
+    public static function autoCloseIfDue(T $candidate): void
+    {
+        DB::transaction(function () use ($candidate) {
+            $t = T::where('AgencyID', $candidate->AgencyID)->where('status', T::RESOLVED)
+                ->lockForUpdate()->find($candidate->id);
+            if (!$t?->resolved_at) return;
+
+            $days = (int) SlaService::rule($t->AgencyID, $t->priority)?->auto_close_days;
+            if ($days > 0 && $t->resolved_at->copy()->addDays($days)->isPast()) {
+                self::finishClose(null, $t, 'auto-closed, no reopen');
+            }
+        });
+    }
+
+    private static function finishClose(?SupportActor $a, T $t, ?string $remarks): void
+    {
         if ($t->status !== T::RESOLVED) throw new SupportException('Only a resolved ticket can be closed.');
         if (!trim((string) $t->resolution_details)) throw new SupportException('Resolution details are missing.');
         if ($t->requires_admin_approval && !$t->approved_by) throw new SupportException('This ticket needs admin approval before it can be closed.');
 
-        DB::transaction(function () use ($a, $t, $remarks, $auto) {
-            self::move($t, T::CLOSED, $auto ? null : $a, $remarks ?: ($auto ? 'auto-closed, no reopen' : null), false);
-            $t->update(['closed_at' => now()]);
-            DB::afterCommit(fn () => SupportNotifier::notify('closed', $t, ['by' => $a]));
-        });
+        self::move($t, T::CLOSED, $a, $remarks, false);
+        $t->update(['closed_at' => now()]);
+        DB::afterCommit(fn () => SupportNotifier::notify('closed', $t, ['by' => $a]));
     }
 
     public static function reopen(SupportActor $a, T $t, string $reason): void

@@ -341,16 +341,32 @@ class StoreSettlementController extends Controller
         ]);
     }
 
+    private function paymentRules(): array
+    {
+        return [
+            'payment_mode' => ['required', 'string', Rule::in(StoreSettlementService::PAYMENT_MODES)],
+            'reference_no' => 'required|string|max:200',
+            'remarks' => 'required|string|max:250',
+            'receipt_confirmed' => 'sometimes|boolean',
+        ];
+    }
+
+    private function paymentAgency(Request $request): int
+    {
+        $admin = $request->user();
+        abort_unless($admin instanceof \App\Models\User && (int) $admin->UserType === 1, 403);
+
+        return (int) $admin->id;
+    }
+
     public function markPaid(Request $request, $id)
     {
-        $AgencyID = $this->agencyId($request->user());
+        $AgencyID = $this->paymentAgency($request);
         $validator = Validator::make(
             array_merge($request->all(), ['id' => $id]),
             [
                 'id' => ['required', $this->openSettlementRule($AgencyID)],
-                'payment_mode' => 'required|string',
-                'reference_no' => 'required|string',
-                'remarks' => 'required|string',
+                ...$this->paymentRules(),
             ],
             [
                 'id.exists' => 'Settlement not found or already processed.',
@@ -365,7 +381,8 @@ class StoreSettlementController extends Controller
             $request->user(),
             $request->payment_mode,
             $request->reference_no,
-            $request->remarks
+            $request->remarks,
+            $request->boolean('receipt_confirmed')
         );
 
         return response()->json($result);
@@ -373,15 +390,13 @@ class StoreSettlementController extends Controller
 
     public function partialPayment(Request $request, $id)
     {
-        $AgencyID = $this->agencyId($request->user());
+        $AgencyID = $this->paymentAgency($request);
         $validator = Validator::make(
             array_merge($request->all(), ['id' => $id]),
             [
                 'id' => ['required', $this->openSettlementRule($AgencyID)],
                 'amount' => ['required', 'numeric', 'gt:0', 'regex:/^\d+(\.\d{1,2})?$/'],
-                'payment_mode' => 'required|string',
-                'reference_no' => 'required|string',
-                'remarks' => 'required|string',
+                ...$this->paymentRules(),
             ],
             [
                 'id.exists' => 'Settlement not found or already processed.',
@@ -398,7 +413,8 @@ class StoreSettlementController extends Controller
             $request->amount,
             $request->payment_mode,
             $request->reference_no,
-            $request->remarks
+            $request->remarks,
+            $request->boolean('receipt_confirmed')
         );
 
         if (empty($result['status']['success'])) {
@@ -415,13 +431,11 @@ class StoreSettlementController extends Controller
 
     public function bulkPaid(Request $request)
     {
-        $AgencyID = $this->agencyId($request->user());
+        $AgencyID = $this->paymentAgency($request);
         $validator = Validator::make($request->all(), [
             'settlement_ids' => 'required|array|min:1',
             'settlement_ids.*' => ['required', $this->openSettlementRule($AgencyID)],
-            'payment_mode' => 'required|string',
-            'reference_no' => 'required|string',
-            'remarks' => 'required|string',
+            ...$this->paymentRules(),
         ], [
             'settlement_ids.required' => 'Settlement ids are required.',
             'settlement_ids.array' => 'Settlement ids must be an array.',
@@ -437,7 +451,8 @@ class StoreSettlementController extends Controller
             $request->user(),
             $request->payment_mode,
             $request->reference_no,
-            $request->remarks
+            $request->remarks,
+            $request->boolean('receipt_confirmed')
         );
 
         return response()->json($result);

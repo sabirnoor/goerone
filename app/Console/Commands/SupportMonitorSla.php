@@ -2,7 +2,6 @@
 
 namespace App\Console\Commands;
 
-use App\Models\SupportSlaRule;
 use App\Models\SupportTicket;
 use App\Services\Support\SupportNotifier;
 use App\Services\Support\TicketService;
@@ -46,12 +45,9 @@ class SupportMonitorSla extends Command
             });
 
         // 4. auto-close resolved tickets nobody reopened
-        SupportTicket::where('status', SupportTicket::RESOLVED)->whereNotNull('resolved_at')->each(function (SupportTicket $t) {
-            $rule = SupportSlaRule::where('AgencyID', $t->AgencyID)->where('priority', $t->priority)->first();
-            if ($rule && $rule->auto_close_days > 0 && $t->resolved_at->copy()->addDays($rule->auto_close_days)->isPast()) {
-                try { TicketWorkflow::close(null, $t, null, true); }
-                catch (\Throwable $e) { $this->warn("{$t->ticket_no}: {$e->getMessage()}"); }
-            }
+        SupportTicket::where('status', SupportTicket::RESOLVED)->whereNotNull('resolved_at')->eachById(function (SupportTicket $t) {
+            try { TicketWorkflow::autoCloseIfDue($t); }
+            catch (\Throwable $e) { $this->warn("{$t->ticket_no}: {$e->getMessage()}"); }
         });
 
         return self::SUCCESS;

@@ -208,8 +208,10 @@ class LoyaltyRedemption extends Model
             ->leftJoin('reward_wallet_temp', 'reward_wallet_temp.redemption_id', '=', 'redemption.redemption_id')
             ->leftJoin('reward_wallet', 'reward_wallet.redemption_id', '=', 'redemption.redemption_id')
             ->leftJoin('reward_scratch_cards', 'reward_scratch_cards.redemption_id', '=', 'redemption.redemption_id')
-            ->where(function ($query) use ($User) {
-                if ($User->UserType == 1) {
+            ->where(function ($query) use ($User, $post) {
+                if ($post['customer_history'] ?? false) {
+                    $query->where('redemption.user_id', $User->id);
+                } elseif ($User->UserType == 1) {
                     $query->where('redemption.AgencyID', $User->id);
                 } else {
                     $query->where('redemption.UserSysId', $User->id);

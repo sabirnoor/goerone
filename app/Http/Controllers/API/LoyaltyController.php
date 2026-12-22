@@ -1732,6 +1732,7 @@ class LoyaltyController extends Controller
                 $perPage = (isset($request->per_page) && $request->per_page > 0) ? $request->per_page : 25;
                 $user = $request->user();
                 $post['stores_id'] = 0;
+                $post['customer_history'] = $user instanceof User && in_array((string) $user->UserType, ['0', '2'], true);
                 $AgencyID = ($user->UserType == 1) ? $user->id : $user->AgencyID;
                 $post['AgencyID'] = $AgencyID;
                 $result = LoyaltyRedemption::getloyaltyRedemtion($user, $perPage, $post);

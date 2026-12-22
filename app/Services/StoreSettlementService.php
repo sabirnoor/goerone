@@ -33,7 +33,7 @@ use Illuminate\Support\Facades\Log;
  *
  * Settlement net = SUM(item amounts)
  *   net > 0  -> direction store_receives (recorded payout, no wallet debit)
- *   net < 0  -> direction store_pays     (store wallet is debited, as before)
+ *   net < 0  -> direction store_pays     (wallet debit or confirmed external receipt)
  *   net = 0  -> closed immediately
  */
 class StoreSettlementService
@@ -41,6 +41,8 @@ class StoreSettlementService
     private const TZ = 'Asia/Kolkata';
 
     public const CALC_VERSION = 2;
+
+    public const PAYMENT_MODES = ['Bank Transfer', 'UPI', 'Cheque', 'Cash', 'Wallet', 'Other'];
 
     /** reward_wallet_temp statuses that keep a redemption OUT of settlement until it is approved (SUCCESS) */
     public const HOLD_STATUSES = ['PENDING', 'FAILED'];
@@ -811,24 +813,24 @@ class StoreSettlementService
      * PAYMENT  (full, partial and bulk all go through pay())
      * ------------------------------------------------------------------ */
 
-    public function markPaid(int $settlementId, object $user, string $paymentMode, string $referenceNo, ?string $remarks)
+    public function markPaid(int $settlementId, object $user, string $paymentMode, string $referenceNo, ?string $remarks, bool $receiptConfirmed = false)
     {
-        return $this->pay($settlementId, $user, null, $paymentMode, $referenceNo, $remarks);
+        return $this->pay($settlementId, $user, null, $paymentMode, $referenceNo, $remarks, $receiptConfirmed);
     }
 
-    public function partialPayment(int $settlementId, object $user, $amount, string $paymentMode, string $referenceNo, ?string $remarks)
+    public function partialPayment(int $settlementId, object $user, $amount, string $paymentMode, string $referenceNo, ?string $remarks, bool $receiptConfirmed = false)
     {
-        return $this->pay($settlementId, $user, self::dec($amount), $paymentMode, $referenceNo, $remarks);
+        return $this->pay($settlementId, $user, self::dec($amount), $paymentMode, $referenceNo, $remarks, $receiptConfirmed);
     }
 
-    public function bulkPaid(array $settlementIds, object $user, string $paymentMode, string $referenceNo, ?string $remarks)
+    public function bulkPaid(array $settlementIds, object $user, string $paymentMode, string $referenceNo, ?string $remarks, bool $receiptConfirmed = false)
     {
         $results = [];
         $failed = 0;
 
         foreach (array_unique($settlementIds) as $id) {
             // each settlement is its own transaction: one failure never leaves another half-done
-            $res = $this->pay((int) $id, $user, null, $paymentMode, $referenceNo, $remarks);
+            $res = $this->pay((int) $id, $user, null, $paymentMode, $referenceNo, $remarks, $receiptConfirmed);
             $ok = ! empty($res['status']['success']);
             if (! $ok) {
                 $failed++;
@@ -851,12 +853,12 @@ class StoreSettlementService
     /**
      * $amount = null pays the full outstanding balance.
      */
-    public function pay(int $settlementId, object $user, ?string $amount, string $paymentMode, string $referenceNo, ?string $remarks): array
+    public function pay(int $settlementId, object $user, ?string $amount, string $paymentMode, string $referenceNo, ?string $remarks, bool $receiptConfirmed = false): array
     {
         try {
             $agencyId = ($user->UserType == 1) ? $user->id : $user->AgencyID;
 
-            $settlement = DB::transaction(function () use ($settlementId, $user, $agencyId, $amount, $paymentMode, $referenceNo, $remarks) {
+            $settlement = DB::transaction(function () use ($settlementId, $user, $agencyId, $amount, $paymentMode, $referenceNo, $remarks, $receiptConfirmed) {
                 $s = StoreSettlements::whereKey($settlementId)->lockForUpdate()->first();
 
                 if (! $s || (int) $s->AgencyID !== (int) $agencyId) {
@@ -881,10 +883,15 @@ class StoreSettlementService
                     throw new SettlementException('A payment with this reference number already exists for this settlement.', 409);
                 }
 
-                // Legacy (v1) settlements and v2 "store_pays" settlements collect from the store wallet
                 $storePays = ((int) $s->calc_version === 1) || $s->direction === 'store_pays';
+                if (! in_array($paymentMode, self::PAYMENT_MODES, true)) {
+                    throw new SettlementException('Invalid payment mode.');
+                }
+                if ($storePays && $paymentMode !== 'Wallet' && ! $receiptConfirmed) {
+                    throw new SettlementException('Confirm receipt of cleared funds before recording this collection.');
+                }
 
-                if ($storePays) {
+                if ($storePays && $paymentMode === 'Wallet') {
                     $wb = WalletModel::WalletBalance($user, $s->customer_id);
                     $walletBal = self::dec($wb['balances']['wallet_balance'] ?? 0);
                     if (bccomp($walletBal, $amt, 2) < 0) {
@@ -914,7 +921,7 @@ class StoreSettlementService
                     'remarks' => $remarks,
                     'payment_date' => now(),
                     'direction' => $storePays ? 'store_pays' : 'store_receives',
-                    // payouts to the store carry the store's bank details; wallet debits (store pays GoerOne) have none
+                    // Only payouts to the store carry a bank snapshot.
                     'bank_details' => $storePays ? null : $this->storeBankSnapshot($s->store_id),
                 ]);
 
