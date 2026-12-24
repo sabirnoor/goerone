@@ -2,33 +2,42 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\AtomAES;
+use App\Models\mst_payments_setting;
 use App\Models\PaymentTransaction;
 use App\Models\User;
 use App\Models\Users;
 use App\Models\WalletModel;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\Log;
-use App\Services\TwilioService;
 use App\Services\AgentBnplService;
-use Illuminate\Support\Facades\Session;
-use Illuminate\Support\Facades\DB;
+use App\Services\CategoryCashback;
 use App\Services\EmailService;
-use App\Models\AtomAES;
-use App\Models\mst_payments_setting;
 use App\Services\StoreSettlementService;
+use App\Services\TwilioService;
+use Carbon\Carbon;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Session;
+use Illuminate\Support\Facades\Storage;
 
 class WebhookController extends Controller
 {
-
     private $VERIFY_TOKEN = 'ozilconnect_X3xQydrVeevUP7Zs2MeIjc9P2NlngnCH98FTU2YqboYOmQsXyzUTxMYK3oQC';
+
     public $API_URL;
+
     public $APP_URL;
+
     public $APP_NAME;
+
     protected $twilio;
+
     protected $bnplService;
+
     protected $emailService;
+
     protected $settlementService;
+
     public function __construct(
         TwilioService $twilio,
         AgentBnplService $bnplService,
@@ -52,7 +61,7 @@ class WebhookController extends Controller
             ->where('tokenable_type', User::class)
             ->delete();
         pr($dddddd);
-        die('d');
+        exit('d');
     }
 
     public function secureserver(Request $request)
@@ -70,37 +79,39 @@ class WebhookController extends Controller
             $verified = hash_equals($expectedSignature, $signature);
         }
 
-        if (!$verified) {
-            Storage::disk('public')->put('logs/Webhook/' . $currentDate . '_response.json', json_encode(["Invalid Razorpay webhook signature."]));
+        if (! $verified) {
+            Storage::disk('public')->put('logs/Webhook/'.$currentDate.'_response.json', json_encode(['Invalid Razorpay webhook signature.']));
             Log::warning('Razorpay Webhook signature verification failed.');
+
             return response()->json(['status' => 'error', 'message' => 'Invalid signature'], 400);
         }
 
         $event = $request->input('event');
         $payloadData = $request->all();
-        Storage::disk('public')->put('logs/Webhook/' . $currentDate . '_response.json', json_encode($payloadData));
+        Storage::disk('public')->put('logs/Webhook/'.$currentDate.'_response.json', json_encode($payloadData));
         // Log::info('Razorpay Webhook Received:', $payloadData);
 
         // Handle the event types
         switch ($event) {
             case 'payment.captured':
                 // Handle payment captured
-                Storage::disk('public')->put('logs/Webhook/' . $currentDate . '_captured.json', json_encode($event));
+                Storage::disk('public')->put('logs/Webhook/'.$currentDate.'_captured.json', json_encode($event));
                 break;
             case 'payment.failed':
                 // Handle payment failed
-                Storage::disk('public')->put('logs/Webhook/' . $currentDate . '_failed.json', json_encode($event));
+                Storage::disk('public')->put('logs/Webhook/'.$currentDate.'_failed.json', json_encode($event));
                 break;
             case 'order.paid':
-                Storage::disk('public')->put('logs/Webhook/' . $currentDate . '_paid.json', json_encode($event));
+                Storage::disk('public')->put('logs/Webhook/'.$currentDate.'_paid.json', json_encode($event));
                 // Handle order paid
                 break;
             default:
-                Storage::disk('public')->put('logs/Webhook/' . $currentDate . '_else.json', json_encode($event));
+                Storage::disk('public')->put('logs/Webhook/'.$currentDate.'_else.json', json_encode($event));
         }
 
         return response()->json(['status' => 'success']);
     }
+
     public function SetDataCashfree($payloadData)
     {
         $cashFeeUpdate = [
@@ -127,16 +138,16 @@ class WebhookController extends Controller
             'status' => ($payloadData['data']['payment']['payment_status'] == 'SUCCESS') ? 'success' : $payloadData['data']['payment']['payment_status'],
             'upi_va' => 'NA',
             'PG_TYPE' => 'NA',
-            'addedon' =>  $payloadData['data']['payment']['payment_time'],
+            'addedon' => $payloadData['data']['payment']['payment_time'],
             'cardnum' => 'NA',
             'bankcode' => 'NA',
             'auth_code' => null,
             'bank_name' => 'NA',
             'card_type' => 'NA',
-            'easepayid' => (string)$payloadData['data']['payment']['cf_payment_id'] ?? '',
+            'easepayid' => (string) $payloadData['data']['payment']['cf_payment_id'] ?? '',
             'firstname' => $payloadData['data']['customer_details']['customer_name'] ?? '',
             'productinfo' => $payloadData['data']['order']['order_tags']['productinfo'] ?? '',
-            'service_tax' =>  $payloadData['data']['charges_details']['service_tax'] ?? 0,
+            'service_tax' => $payloadData['data']['charges_details']['service_tax'] ?? 0,
             'auth_ref_num' => 'NA',
             'bank_ref_num' => $payloadData['data']['payment']['bank_reference'] ?? '',
             'cardCategory' => 'NA',
@@ -154,10 +165,12 @@ class WebhookController extends Controller
             'settlement_amount' => $payloadData['data']['charges_details']['settlement_amount'] ?? 0,
             'cancellation_reason' => 'NA',
             'cash_back_percentage' => '0',
-            'deduction_percentage' => '0'
+            'deduction_percentage' => '0',
         ];
+
         return $cashFeeUpdate;
     }
+
     public function SetDataAtom($payloadData, $merchId)
     {
         $atomResponse = $payloadData; // Your Atom response array
@@ -279,13 +292,15 @@ class WebhookController extends Controller
 
             'deduction_percentage' => '0.0',
         ];
+
         return $atomData;
     }
+
     public function secureservereasebuzz(Request $request)
     {
-        $currentDate = \Carbon\Carbon::now()->format('Y-m-d H:i:s.u');; //date('Y-m-d H:i:s');
+        $currentDate = Carbon::now()->format('Y-m-d H:i:s.u'); // date('Y-m-d H:i:s');
         try {
-            //$post = json_decode('{"data":{"order":{"order_id":"TXN1794030931835","order_amount":1000,"order_currency":"INR","order_tags":{"productinfo":"Store Purchase","udf1":"TXN1794030931835","udf10":null,"udf2":"1","udf3":"GoerOne","udf4":"154","udf5":"42","udf6":"INR","udf7":"749eeb0f5028097cab78efda2678b857aa03712ce2ca0d66417b2db1f7a7d2f31ad2a9dd43dece01b6e950bd63392036fbce227bd3fed7b39a458d877e0055beca9ee8438f271f48d912e406635015865d0f416c251e18f613666e5e5f6cf304a8a3b6ce55d249901d06e6827e9efd1aae4ae1618acdd2140d48c61dd7d9ca77","udf8":null,"udf9":null},"order_note":null},"payment":{"cf_payment_id":"1472471426228898816","payment_status":"SUCCESS","payment_amount":1000,"payment_currency":"INR","payment_message":"Simulated response message","payment_time":"2026-11-07T11:25:45+05:30","bank_reference":"1472471426228898816","auth_id":null,"payment_method":{"netbanking":{"channel":null,"netbanking_bank_code":"3044","netbanking_bank_name":"State Bank Of India"}},"payment_group":"net_banking","international_payment":null,"payment_surcharge":{"payment_surcharge_service_charge":0,"payment_surcharge_service_tax":0}},"customer_details":{"customer_name":"Jiten Kumar","customer_id":"154","customer_email":"singh.jiten25@gmail.com","customer_phone":"9654353576"},"payment_gateway_details":{"gateway_name":"CASHFREE","gateway_order_id":"1472471392343149568","gateway_payment_id":"1472471426228898816","gateway_status_code":null,"gateway_order_reference_id":"null","gateway_settlement":"CASHFREE","gateway_reference_name":null},"payment_offers":null,"terminal_details":null},"event_time":"2026-11-07T11:25:53+05:30","type":"PAYMENT_SUCCESS_WEBHOOK","pgsource":"2"}', 1);
+            // $post = json_decode('{"data":{"order":{"order_id":"TXN1794030931835","order_amount":1000,"order_currency":"INR","order_tags":{"productinfo":"Store Purchase","udf1":"TXN1794030931835","udf10":null,"udf2":"1","udf3":"GoerOne","udf4":"154","udf5":"42","udf6":"INR","udf7":"749eeb0f5028097cab78efda2678b857aa03712ce2ca0d66417b2db1f7a7d2f31ad2a9dd43dece01b6e950bd63392036fbce227bd3fed7b39a458d877e0055beca9ee8438f271f48d912e406635015865d0f416c251e18f613666e5e5f6cf304a8a3b6ce55d249901d06e6827e9efd1aae4ae1618acdd2140d48c61dd7d9ca77","udf8":null,"udf9":null},"order_note":null},"payment":{"cf_payment_id":"1472471426228898816","payment_status":"SUCCESS","payment_amount":1000,"payment_currency":"INR","payment_message":"Simulated response message","payment_time":"2026-11-07T11:25:45+05:30","bank_reference":"1472471426228898816","auth_id":null,"payment_method":{"netbanking":{"channel":null,"netbanking_bank_code":"3044","netbanking_bank_name":"State Bank Of India"}},"payment_group":"net_banking","international_payment":null,"payment_surcharge":{"payment_surcharge_service_charge":0,"payment_surcharge_service_tax":0}},"customer_details":{"customer_name":"Jiten Kumar","customer_id":"154","customer_email":"singh.jiten25@gmail.com","customer_phone":"9654353576"},"payment_gateway_details":{"gateway_name":"CASHFREE","gateway_order_id":"1472471392343149568","gateway_payment_id":"1472471426228898816","gateway_status_code":null,"gateway_order_reference_id":"null","gateway_settlement":"CASHFREE","gateway_reference_name":null},"payment_offers":null,"terminal_details":null},"event_time":"2026-11-07T11:25:53+05:30","type":"PAYMENT_SUCCESS_WEBHOOK","pgsource":"2"}', 1);
             $post = $request->all();
             $pgsource = isset($post['pgsource']) ? $post['pgsource'] : '4';
             $type = isset($post['type']) ? $post['type'] : '';
@@ -324,7 +339,6 @@ class WebhookController extends Controller
             $status = isset($payloadData['status']) ? $payloadData['status'] : '';
             $txnid = isset($payloadData['txnid']) ? $payloadData['txnid'] : '';
 
-
             $transactionData = [
                 'agency_id' => isset($payloadData['udf5']) ? $payloadData['udf5'] : 0,
                 'customer_id' => isset($payloadData['udf4']) ? $payloadData['udf4'] : 0,
@@ -359,19 +373,19 @@ class WebhookController extends Controller
                 'cash_back_percentage' => isset($payloadData['cash_back_percentage']) ? number_format((float) $payloadData['cash_back_percentage'], 2, '.', '') : 0,
                 'deduction_percentage' => isset($payloadData['deduction_percentage']) ? number_format((float) $payloadData['deduction_percentage'], 2, '.', '') : 0,
                 'created_at' => $currentDate,
-                'updated_at' => $currentDate
+                'updated_at' => $currentDate,
             ];
             if ($udf2 == 1 && ($payloadData['udf9'] ?? '') !== '') {
                 abort_unless(config('category.enabled') && config('category.online') && is_string($payloadData['udf9']), 422);
-                \App\Services\CategoryCashback::decode($payloadData['udf9']);
+                CategoryCashback::decode($payloadData['udf9']);
             }
             $existsuccess = PaymentTransaction::where('agency_id', $AgencyID)->where('status', 'success')->where('txnid', $txnid)->exists();
-            //$transaction = PaymentTransaction::insertGetId($transactionData);
-            if (!$existsuccess) {
+            // $transaction = PaymentTransaction::insertGetId($transactionData);
+            if (! $existsuccess) {
                 $transaction = PaymentTransaction::insertGetId($transactionData);
             }
 
-            if ($status === 'success' && !$existsuccess) {
+            if ($status === 'success' && ! $existsuccess) {
                 $Walletstatus = 0;
                 $response = $topUpResponse = $bookingProcess = [];
                 $walletTransactions = WalletModel::from('wallet as w')->where('w.AgencyID', $AgencyID)
@@ -385,14 +399,14 @@ class WebhookController extends Controller
                 if (empty($walletTransactions)) {
                     $walletInsert = [
                         'AgencyID' => $AgencyID,
-                        'UserSysId' =>  $customer_id,
-                        "customer_id" =>  $customer_id,
-                        "amount" => isset($payloadData['amount']) ? (float)$payloadData['amount'] : 0,
-                        "PaymentMode" => $mode . '-' . $udf3,
-                        "RefrenceNo" => $easepayid,
-                        "Notes" => "Wallet Recharge Webhook",
-                        'PlanType' => !empty($udf2) ? (int)$udf2 : 0,
-                        'Remark' => 'Wallet Recharge - ' . $udf1,
+                        'UserSysId' => $customer_id,
+                        'customer_id' => $customer_id,
+                        'amount' => isset($payloadData['amount']) ? (float) $payloadData['amount'] : 0,
+                        'PaymentMode' => $mode.'-'.$udf3,
+                        'RefrenceNo' => $easepayid,
+                        'Notes' => 'Wallet Recharge Webhook',
+                        'PlanType' => ! empty($udf2) ? (int) $udf2 : 0,
+                        'Remark' => 'Wallet Recharge - '.$udf1,
                     ];
                     $topUpResponse = topUpWallet($walletInsert);
                 }
@@ -406,9 +420,9 @@ class WebhookController extends Controller
                     $newPlain = $user->createToken('auth_token')->plainTextToken;
 
                     $currency = [
-                        'CurrencyRate' => !empty(Session::get('CurrencyRate')) ? Session::get('CurrencyRate') : 1,
-                        'CurrencyTitle' => !empty(Session::get('CurrencyTitle')) ? Session::get('CurrencyTitle') : 'INR',
-                        'CurrencyId' => !empty(Session::get('CurrencyId')) ? Session::get('CurrencyId') : 1,
+                        'CurrencyRate' => ! empty(Session::get('CurrencyRate')) ? Session::get('CurrencyRate') : 1,
+                        'CurrencyTitle' => ! empty(Session::get('CurrencyTitle')) ? Session::get('CurrencyTitle') : 'INR',
+                        'CurrencyId' => ! empty(Session::get('CurrencyId')) ? Session::get('CurrencyId') : 1,
                     ];
 
                     if ($udf3 === 'Web-B2B' || $udf3 === 'Web-B2C' || $udf3 === 'Web-CRM' || $udf3 === 'GoerOne') {
@@ -422,50 +436,60 @@ class WebhookController extends Controller
                         unset($bookingProcess['category_payload']);
                         $bookingProcess['pg_fee'] = true;
                         $bookingProcess['voucher_code'] = $udf8;
-                        if (!empty($payloadData['udf9']) && config('category.online')) {
+                        if (! empty($payloadData['udf9']) && config('category.online')) {
                             $bookingProcess['category_payload'] = $payloadData['udf9'];
                         }
+                        Storage::disk('public')->put('logs/Webhook/redeem/'.$BookingID.'/'.$currentDate.'_redeemRequest.json', json_encode($bookingProcess));
                         // pr($bookingProcess);
                         // die;
-                        $URL = $this->API_URL . '/api/loyalty/redeem';
+                        $URL = $this->API_URL.'/api/loyalty/redeem';
                         $response = HttpRequest($URL, $bookingProcess, $AgencyID, $newPlain);
                         $resultSet = json_decode($response, 1);
+                        Storage::disk('public')->put('logs/Webhook/redeem/'.$BookingID.'/'.$currentDate.'_redeemResponse.json', json_encode($resultSet));
+
                         return response()->json(['status' => 'success', 'resultSet' => $resultSet]);
-                    }
-                   else if ($udf2 == 2 && $Walletstatus == 1) {
+                    } elseif ($udf2 == 2 && $Walletstatus == 1) {
                         $bookingProcess['pg_fee'] = true;
                         // pr($bookingProcess);
                         // die;
-                        $URL = $this->API_URL . '/api/voucher/voucher-purchase';
+                        $URL = $this->API_URL.'/api/voucher/voucher-purchase';
                         $response = HttpRequest($URL, $bookingProcess, $AgencyID, $newPlain);
                         $resultSet = json_decode($response, 1);
+
                         return response()->json(['status' => 'success', 'resultSet' => $resultSet]);
                     }
                 } else {
-                    /// wallet recharge failed
+                    // / wallet recharge failed
                     $notification = [
                         'action_url' => '',
                         'title' => '❌ Recharge Failed',
-                        'message' => 'Recharge failed with reference ID ' . $BookingID . '. If money was deducted, it will be refunded within 2-5 working days. For details please contact with our support team.'
+                        'message' => 'Recharge failed with reference ID '.$BookingID.'. If money was deducted, it will be refunded within 2-5 working days. For details please contact with our support team.',
                     ];
                 }
 
+                $allResponse = [
+                    'response' => $response,
+                    'topUpResponse' => $topUpResponse,
+                    'bookingProcess' => $bookingProcess,
+                ];
+
+                Storage::disk('public')->put('logs/Webhook/redeem/'.$BookingID.'_'.$currentDate.'_redeemSuccess.json', json_encode($allResponse));
             } else {
                 $notification = [
                     'action_url' => '',
                     'title' => '❌ Payment Failed',
-                    'message' => 'Recharge failed with reference ID ' . $BookingID . '. If money was deducted, it will be refunded within 2-5 working days. For details please contact with our support team.'
+                    'message' => 'Recharge failed with reference ID '.$BookingID.'. If money was deducted, it will be refunded within 2-5 working days. For details please contact with our support team.',
                 ];
             }
 
-
             return response()->json(['status' => 'success']);
         } catch (\Throwable $th) {
-            \Illuminate\Support\Facades\Log::warning('Store payment webhook failed', [
+            Log::warning('Store payment webhook failed', [
                 'exception' => get_class($th),
                 'agency' => (int) ($AgencyID ?? 0),
                 'transaction' => is_string($txnid ?? null) ? substr($txnid, 0, 100) : null,
             ]);
+
             return response()->json([
                 'status' => [
                     'success' => false,
