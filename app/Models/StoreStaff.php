@@ -31,6 +31,7 @@ class StoreStaff extends Model
         'dashboard' => 'Dashboard (payments received)',
         'notifications' => 'Notification bell',
         'my_qr' => 'My QR',
+        'manage_catalog' => 'Manage products and services',
         'create_bill' => 'Create Bill & Request Payment',
         'cash_accept' => 'Accept Cash',
         'pending_rewards' => 'Pending Rewards',

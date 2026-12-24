@@ -38,10 +38,18 @@ class ServiceBillRuleTest extends TestCase
         $container->instance('db.schema', $this->db->getConnection()->getSchemaBuilder());
         Facade::setFacadeApplication($container);
         // SQLite fixture mirrors the service master section in script.txt.
+        $db = $this->db->getConnection();
+        $db->statement('CREATE TABLE stores (id INTEGER, AgencyID INTEGER)');
+        $db->statement('INSERT INTO stores VALUES (3,2),(4,2),(5,8)');
+        $db->statement('CREATE TABLE reward (AgencyID INTEGER, category_service_id INTEGER, is_active INTEGER, end_date TEXT)');
+        $db->statement('CREATE TABLE store_service_mapping (AgencyID INTEGER, store_id INTEGER, service_id INTEGER)');
+        $db->statement('INSERT INTO store_service_mapping VALUES (2,3,1),(2,3,2),(2,4,1)');
         Schema::create('service_masters', function (Blueprint $t) {
             $t->id();
             $t->integer('AgencyID');
             $t->string('service_name');
+            $t->string('item_type')->default('service');
+            $t->integer('created_by_store')->nullable();
             $t->string('service_code');
             $t->boolean('status')->default(true);
             $t->integer('created_by');
@@ -54,6 +62,8 @@ class ServiceBillRuleTest extends TestCase
             $t->id();
             $t->integer('AgencyID');
             $t->integer('store_id');
+            $t->boolean('is_active')->default(false);
+            $t->date('valid_to')->nullable();
         });
         Schema::create('store_payments', function (Blueprint $t) {
             $t->id();
@@ -104,7 +114,7 @@ class ServiceBillRuleTest extends TestCase
         $request->factory = new Factory(new Translator(new ArrayLoader(), 'en'));
         $request->factory->setPresenceVerifier(new DatabasePresenceVerifier($this->db->getDatabaseManager()));
         $request->setUserResolver(fn () => $admin);
-        $request->merge(['service_name' => 'Holiday']);
+        $request->merge(['item_type' => 'service', 'store_ids' => [3], 'service_name' => 'Holiday']);
         $service = $controller->save($request);
         $this->assertSame('HOLIDAY', $service->service_code);
         $this->assertCount(3, $controller->index($request));
@@ -115,17 +125,52 @@ class ServiceBillRuleTest extends TestCase
         $controller->status($request);
         $store = new Store();
         $store->AgencyID = 2;
+        $store->id = 3;
+        $store->registration_status = 'approved';
+        $store->is_active = true;
+        $request->replace([]);
         $request->setUserResolver(fn () => $store);
         $this->assertCount(2, $controller->active($request));
+        $request->replace(['item_type' => 'product', 'service_name' => 'Phone']);
+        $phone = $controller->save($request);
+        $this->assertTrue($phone->status);
+        $this->assertSame(3, $phone->created_by_store);
+        $this->assertTrue(ServiceMaster::assigned(2, [3])->whereKey($phone->id)->exists());
+        $this->assertSame([1], ServiceMaster::assigned(2, [3,4])->pluck('id')->all());
+        $store->id = 4;
+        $this->assertSame([1], $controller->active($request)->pluck('id')->all());
+        $this->assertFalse($controller->index($request)->first()->can_edit);
+        $request->merge(['id' => $phone->id]);
+        try {
+            $controller->save($request);
+            $this->fail('An unrelated store edited a private product');
+        } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $expected) {
+            $this->assertSame(ServiceMaster::class, $expected->getModel());
+        }
+        $request->replace(['item_type' => 'service', 'service_name' => 'Test', 'store_ids' => [3]]);
+        try {
+            $controller->save($request);
+            $this->fail('A store assigned an item to another store');
+        } catch (ValidationException $expected) {
+            $this->assertArrayHasKey('store_ids', $expected->errors());
+        }
+        $request->replace([]);
         $store->AgencyID = 8;
         $this->assertCount(0, $controller->active($request));
         $request->setUserResolver(fn () => $admin);
-        $request->replace(['service_name' => 'Flight!', 'service_code' => 'OVERRIDE']);
+        $request->replace(['store_ids' => [3, 5]]);
+        try {
+            $controller->active($request);
+            $this->fail('An administrator selected another agency store');
+        } catch (ValidationException $expected) {
+            $this->assertArrayHasKey('store_ids', $expected->errors());
+        }
+        $request->replace(['item_type' => 'service', 'store_ids' => [3], 'service_name' => 'Flight!', 'service_code' => 'OVERRIDE']);
         $this->assertSame('FLIGHT_2', $controller->save($request)->service_code);
         $this->assertSame('AIR_TRAVEL', ServiceMaster::generateCode(2, 'Air Travel'));
         $this->assertSame('FLIGHT', ServiceMaster::generateCode(9, 'Flight'));
         $this->assertSame(40, strlen(ServiceMaster::generateCode(2, str_repeat('a', 80))));
-        $request->replace(['service_name' => 'Flight']);
+        $request->replace(['item_type' => 'service', 'store_ids' => [3], 'service_name' => 'Flight']);
         $this->expectException(ValidationException::class);
         $controller->save($request);
     }

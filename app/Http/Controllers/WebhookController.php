@@ -290,7 +290,6 @@ class WebhookController extends Controller
             $pgsource = isset($post['pgsource']) ? $post['pgsource'] : '4';
             $type = isset($post['type']) ? $post['type'] : '';
 
-            Storage::disk('public')->put('logs/Webhook/easebuzz/' . $currentDate . '_response.json', json_encode($post));
             // pr($post);
             // die;
             if ($pgsource == '2') {
@@ -325,7 +324,6 @@ class WebhookController extends Controller
             $status = isset($payloadData['status']) ? $payloadData['status'] : '';
             $txnid = isset($payloadData['txnid']) ? $payloadData['txnid'] : '';
 
-            Storage::disk('public')->put('logs/Webhook/easebuzz/' . $udf1 . '_' . $currentDate . '_response.json', json_encode($payloadData));
 
             $transactionData = [
                 'agency_id' => isset($payloadData['udf5']) ? $payloadData['udf5'] : 0,
@@ -363,6 +361,10 @@ class WebhookController extends Controller
                 'created_at' => $currentDate,
                 'updated_at' => $currentDate
             ];
+            if ($udf2 == 1 && ($payloadData['udf9'] ?? '') !== '') {
+                abort_unless(config('category.enabled') && config('category.online') && is_string($payloadData['udf9']), 422);
+                \App\Services\CategoryCashback::decode($payloadData['udf9']);
+            }
             $existsuccess = PaymentTransaction::where('agency_id', $AgencyID)->where('status', 'success')->where('txnid', $txnid)->exists();
             //$transaction = PaymentTransaction::insertGetId($transactionData);
             if (!$existsuccess) {
@@ -417,26 +419,26 @@ class WebhookController extends Controller
                     $bookingProcess = json_decode($bookingProcess, 1);
 
                     if ($udf2 == 1 && $Walletstatus == 1) {
+                        unset($bookingProcess['category_payload']);
                         $bookingProcess['pg_fee'] = true;
                         $bookingProcess['voucher_code'] = $udf8;
-                        Storage::disk('public')->put('logs/Webhook/redeem/' . $BookingID . '/' . $currentDate . '_redeemRequest.json', json_encode($bookingProcess));
+                        if (!empty($payloadData['udf9']) && config('category.online')) {
+                            $bookingProcess['category_payload'] = $payloadData['udf9'];
+                        }
                         // pr($bookingProcess);
                         // die;
                         $URL = $this->API_URL . '/api/loyalty/redeem';
                         $response = HttpRequest($URL, $bookingProcess, $AgencyID, $newPlain);
                         $resultSet = json_decode($response, 1);
-                        Storage::disk('public')->put('logs/Webhook/redeem/' . $BookingID . '/' . $currentDate . '_redeemResponse.json', json_encode($resultSet));
                         return response()->json(['status' => 'success', 'resultSet' => $resultSet]);
                     }
                    else if ($udf2 == 2 && $Walletstatus == 1) {
                         $bookingProcess['pg_fee'] = true;
-                        Storage::disk('public')->put('logs/Webhook/voucher/' . $BookingID . '/' . $currentDate . '_redeemRequest.json', json_encode($bookingProcess));
                         // pr($bookingProcess);
                         // die;
                         $URL = $this->API_URL . '/api/voucher/voucher-purchase';
                         $response = HttpRequest($URL, $bookingProcess, $AgencyID, $newPlain);
                         $resultSet = json_decode($response, 1);
-                        Storage::disk('public')->put('logs/Webhook/voucher/' . $BookingID . '/' . $currentDate . '_redeemResponse.json', json_encode($resultSet));
                         return response()->json(['status' => 'success', 'resultSet' => $resultSet]);
                     }
                 } else {
@@ -448,14 +450,6 @@ class WebhookController extends Controller
                     ];
                 }
 
-
-                $allResponse = [
-                    'response' => $response,
-                    'topUpResponse' => $topUpResponse,
-                    'bookingProcess' => $bookingProcess,
-                ];
-
-                Storage::disk('public')->put('logs/Webhook/redeem/' . $BookingID . '_' . $currentDate . '_redeemSuccess.json', json_encode($allResponse));
             } else {
                 $notification = [
                     'action_url' => '',
@@ -467,13 +461,17 @@ class WebhookController extends Controller
 
             return response()->json(['status' => 'success']);
         } catch (\Throwable $th) {
-            Storage::disk('public')->put('logs/Webhook/easebuzz/' . $currentDate . '_catch_error.json', json_encode($th->getMessage()));
+            \Illuminate\Support\Facades\Log::warning('Store payment webhook failed', [
+                'exception' => get_class($th),
+                'agency' => (int) ($AgencyID ?? 0),
+                'transaction' => is_string($txnid ?? null) ? substr($txnid, 0, 100) : null,
+            ]);
             return response()->json([
                 'status' => [
                     'success' => false,
                     'httpStatus' => 502,
                 ],
-                'message' => $th->getMessage(),
+                'message' => 'Unable to process payment notification.',
             ]);
         }
     }

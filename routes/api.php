@@ -109,7 +109,8 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
         Route::post('reward-reject', [LoyaltyController::class, 'rejectReward']);
         Route::post('/rewards/deactivate', [LoyaltyController::class, 'deactivateReward']);
 
-        Route::post('validate-customer', [LoyaltyController::class, 'validateCustomer']);
+        Route::post('validate-customer', [LoyaltyController::class, 'validateCustomer'])->middleware('throttle:10,1,cash-customer:');
+        Route::post('verify-cash-customer', [LoyaltyController::class, 'verifyCashCustomer'])->middleware('throttle:6,1,cash-verify:');
         Route::post('membership', [MembershipController::class, 'membershipList']);
         Route::post('membership/{program_id}/details', [MembershipController::class, 'membershipDetails']);
         Route::post('savemembership', [MembershipController::class, 'addMembership']);
@@ -370,14 +371,16 @@ Route::middleware('apiKey')->group(function () {
     Route::post('/reward/reward-ledger-temp', [WalletController::class, 'RewardLedgerTemp']);
     Route::post('/reward/temp-reward-processed', [WalletController::class, 'TempRewardProcessed']);
 
-    Route::post('/store-pay/create', [StoreController::class, 'createQr']);
+    Route::post('/store-pay/create', [StoreController::class, 'createQr'])->middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess::class]);
     Route::post('/store-pay/initiate', [StoreController::class, 'initiate']);
 
-    Route::get('/store-pay/status/{ref}', function ($ref) {
-        $p = StorePayment::where('reference', $ref)->firstOrFail();
+    Route::get('/store-pay/status/{ref}', function (Request $request, $ref) {
+        $store = $request->user();
+        abort_unless($store instanceof App\Models\Store, 403);
+        $p = StorePayment::where('AgencyID', $store->AgencyID)->where('store_id', $store->id)->where('reference', $ref)->firstOrFail();
 
         return ['status' => $p->status, 'paid_at' => $p->paid_at];
-    });
+    })->middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess::class]);
 
     Route::prefix('store-settlements')->group(function () {
         // fixed paths FIRST, so they can never be read as an {id}

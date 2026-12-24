@@ -176,21 +176,53 @@ class StoreSwipeService
                 $state['reason_code'] = $existing->reason_code;
             }
         }
-        $reward = LoyaltyReward::where('AgencyID', $store->AgencyID)
-            ->when($rewardId, fn ($q) => $q->where('reward_id', $rewardId), fn ($q) => $q->where('isdefault', 1))->first();
-        if ($rewardId) {
-            abort_unless($reward && (int) $reward->is_active === 1 && DB::table('stores_mapping')
-                ->where('AgencyID', $store->AgencyID)->where('stores_id', $store->id)
-                ->where('reward_id', $rewardId)->where('isdelete', 0)->exists(), 422, 'Offer unavailable at this store.');
+        $wire = $input['category_payload'] ?? null;
+        $category = null;
+        $saved = $existing->category_quote ?? null;
+        $itemized = !empty($bill?->category_lines);
+        if ($itemized) {
+            abort_unless(config('category.enabled') && $bill->reference === $ref && empty($input['is_cash'])
+                && ($saved || !$bill->expires_at?->isPast()), 409, 'This category bill is unavailable.');
+            $offers = $saved ? json_decode($saved, true, 512, JSON_THROW_ON_ERROR)['offers']
+                : ($state['reward_eligible'] ? CategoryCashback::offers($store, $customer) : []);
+            $preview = CategoryCashback::billPreview($bill->category_lines, $offers, $amount);
+            if ($wire !== $preview['payload'] || ($rewardId ? (int) $rewardId : null) !== $preview['reward_id']) {
+                $this->conflict('The category breakdown changed. Scan the bill again.');
+            }
         }
-        if ($rewardId && $state['reward_eligible']) {
-            abort_if(($reward->stock_quantity !== null && (int) $reward->stock_quantity < 1)
-                || ($reward->start_date && now()->lt(Carbon::parse($reward->start_date)))
-                || ($reward->end_date && now()->gt(Carbon::parse($reward->end_date)->endOfDay()))
-                || bccomp((string) $amount, (string) ($reward->ordervalue ?? 0), 2) < 0,
-                422, 'This offer is not available for the bill.');
+        if ($saved && (!$wire || (!$active && empty($input['pg_fee'])))) {
+            $this->conflict($review);
         }
-        $pricing = $rewardId ? calculateRewardDiscount($amount, $reward->toArray()) : [];
+        if ($wire !== null) {
+            abort_unless(config('category.enabled') && $state['reward_eligible'], 422, 'Category cashback is unavailable.');
+            abort_if(($bill && !$itemized) || ($existing && !$saved), 409, 'This bill cannot be itemized.');
+            abort_if(($reserve || !empty($input['pg_fee'])) && !config('category.online'), 422, 'Use wallet payment for category cashback.');
+            abort_if(!empty($input['pg_fee']) && !$saved, 409, 'Missing category reservation.');
+            [$reward, $category] = CategoryCashback::quote($store, $customer, $wire, $amount,
+                $rewardId ? (int) $rewardId : null, $saved, $itemized, $bill?->category_lines ?? []);
+            $cashback = array_sum(array_column($category['lines'], 'cashback_paise'));
+            $pricing = [
+                'commission' => bcdiv((string) array_sum(array_column($category['lines'], 'commission_paise')), '100', 2),
+                'cashback' => bcdiv((string) $cashback, '100', 2),
+            ];
+            abort_if(isset($input['expected_cashback_paise']) && (int) $input['expected_cashback_paise'] !== $cashback, 409, $review);
+        } else {
+            $reward = LoyaltyReward::where('AgencyID', $store->AgencyID)
+                ->when($rewardId, fn ($q) => $q->where('reward_id', $rewardId), fn ($q) => $q->where('isdefault', 1))->first();
+            if ($rewardId) {
+                abort_unless($reward && !$reward->category_service_id && !$reward->isMultipleReward && (int) $reward->is_active === 1 && DB::table('stores_mapping')
+                    ->where('AgencyID', $store->AgencyID)->where('stores_id', $store->id)
+                    ->where('reward_id', $rewardId)->where('isdelete', 0)->exists(), 422, 'Offer unavailable at this store.');
+            }
+            if ($rewardId && $state['reward_eligible']) {
+                abort_if(($reward->stock_quantity !== null && (int) $reward->stock_quantity < 1)
+                    || ($reward->start_date && now()->lt(Carbon::parse($reward->start_date)))
+                    || ($reward->end_date && now()->gt(Carbon::parse($reward->end_date)->endOfDay()))
+                    || bccomp((string) $amount, (string) ($reward->ordervalue ?? 0), 2) < 0,
+                    422, 'This offer is not available for the bill.');
+            }
+            $pricing = $rewardId ? calculateRewardDiscount($amount, $reward->toArray()) : [];
+        }
         if (! $state['reward_eligible']) {
             // Commission is a settlement term, not a customer benefit.
             $pricing['customer_discount'] = $pricing['store_discount'] = $pricing['goerone_discount'] = 0;
@@ -207,15 +239,21 @@ class StoreSwipeService
             && bccomp((string) ($reward->rewardvalue ?? 0), '0', 4) > 0
             && bccomp((string) ($reward->max_reward_value ?? 0), '0', 2) > 0
             && bccomp((string) $amount, (string) ($reward->ordervalue ?? 0), 2) >= 0;
+        if ($category) {
+            $earnsCashback = $cashback > 0;
+        }
         $needsHold = ! $state['reward_eligible'] || $earnsCashback || bccomp($discount, '0', 2) > 0;
         $holdsSlot = $state['swipe_limit_enabled'] && $needsHold;
         $expires = $holdsSlot ? min(now()->addMinutes(15), now()->startOfDay()->addDay()) : now();
-        if ($reserve && ! $active) {
+        if (($reserve || ($category && !$existing)) && ! $active) {
             // All online bills need a lookup, even when no swipe slot is held.
             $values = [
                 'bill_amount' => $amount, 'reward_id' => $rewardId, 'discount' => $discount,
                 'reason_code' => $state['reason_code'], 'expires_at' => $expires, 'updated_at' => now(),
             ];
+            if ($category) {
+                $values['category_quote'] = json_encode($category, JSON_THROW_ON_ERROR);
+            }
             if ($existing) {
                 DB::table(self::TABLE)->where('id', $existing->id)->whereNull('redemption_id')->update($values);
             } else {
@@ -224,7 +262,7 @@ class StoreSwipeService
         }
         $expires = $holdsSlot ? ($active ? $existing->expires_at : $expires->toDateTimeString()) : null;
 
-        return compact('state', 'pricing', 'reward', 'discount', 'expires');
+        return compact('category', 'state', 'pricing', 'reward', 'discount', 'expires');
     }
 
     public function record(Store $store, User $customer, string $ref, int $amount, ?int $rewardId, array $quote, int $id, bool $applied): void

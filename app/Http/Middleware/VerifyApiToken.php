@@ -61,14 +61,24 @@ class VerifyApiToken
             }
 
             if ($accessToken) {
-                auth()->login($accessToken);
-                return $next($request);
+                return $this->continueAuthenticated($request, $next, $accessToken);
             }
             return response()->json(['status' => false, 'message' => 'Unauthenticated', 'httpStatus' => 401, 'details' => 'Access denied: Invalid or unauthorized API key'], 401);
             // return response()->json(['error' => 'Invalid API key'], 401);
         }
 
-        auth()->login($user);
+        return $this->continueAuthenticated($request, $next, $user);
+    }
+
+    private function continueAuthenticated($request, Closure $next, $user)
+    {
+        // Sanctum already authenticated the request. Keep its token and staff abilities intact.
+        if (auth()->getDefaultDriver() === 'sanctum') {
+            abort_unless($request->user()?->is($user), 401);
+        } else {
+            auth()->login($user);
+        }
+
         return $next($request);
     }
 

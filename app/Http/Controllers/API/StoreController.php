@@ -1129,26 +1129,33 @@ class StoreController extends Controller
 
     public function createQr(Request $request)
     {
+        $store = $request->user();
+        abort_unless($store instanceof Store && $store->isApproved() && $store->is_active, 403);
         $data = $request->validate([
             'store_id' => 'required|exists:stores,id',
             'amount'   => 'required|integer|min:1',
-            'reference'   => 'required',
+            'reference' => 'required|string|max:100|unique:store_payments,reference',
+            'category_lines' => 'sometimes|array|min:1|max:20',
+            'category_lines.*' => 'array:service_id,amount_paise',
+            'category_lines.*.service_id' => 'required|integer|distinct|min:0|max:9999999999',
+            'category_lines.*.amount_paise' => 'required|integer|min:1|max:1000000000',
         ], ['amount.integer' => 'Enter a whole-rupee bill amount.']);
 
         $now = now();
 
+        abort_unless((int) $store->id === (int) $data['store_id'], 403);
+        $category = [];
+        if (isset($data['category_lines'])) {
+            abort_if($request->filled('service_id') || $data['amount'] > 10000000, 422);
+            $category['category_lines'] = \App\Services\CategoryCashback::billLines($store, $data['category_lines'], (int) $data['amount']);
+        }
         $service = null;
         if ($request->filled('service_id')) {
-            $store = $request->user();
-            abort_unless($store instanceof Store && (int) $store->id === (int) $data['store_id'], 403);
-            $request->validate([
-                'service_id' => 'integer|min:1',
-                'reference' => 'string|unique:store_payments,reference',
-            ]);
+            $request->validate(['service_id' => 'integer|min:1']);
             $service = ServiceMaster::billOptions($store)->findOrFail($request->service_id);
         }
 
-        $payment = StorePayment::create([
+        $attributes = $category + [
             'service_id' => $service?->id,
             'AgencyID'        => $request->user()->AgencyID,
             'UserSysId'        => $request->user()->id,
@@ -1158,7 +1165,19 @@ class StoreController extends Controller
             'status'          => 'pending',
             'qr_generated_at' => $now,
             'expires_at'      => $now->copy()->addMinutes(5),
-        ]);
+        ];
+
+        $payment = DB::transaction(function () use ($attributes) {
+            $created = StorePayment::create($attributes);
+            // Non-strict MySQL can truncate a reference without failing the insert.
+            $stored = StorePayment::whereKey($created->getKey())
+                ->where('AgencyID', $attributes['AgencyID'])
+                ->where('store_id', $attributes['store_id'])
+                ->value('reference');
+            abort_unless($stored === $attributes['reference'], 409,
+                'The full bill reference could not be saved. Please contact support before regenerating the QR.');
+            return $created;
+        });
 
         if ($service) {
             $payment->service_name = $service->service_name;
@@ -1184,6 +1203,13 @@ class StoreController extends Controller
             $payment = StorePayment::where('reference', $request->reference)->where('AgencyID', $AgencyID)
                 ->lockForUpdate()->firstOrFail();
 
+            if ($payment->category_lines) {
+                $actor = $request->user('sanctum');
+                abort_unless($actor && $actor->is($request->user()) && config('category.enabled') && $actor instanceof User && (int) $actor->active === 1
+                    && in_array((int) $actor->UserType, [0, 2], true) && in_array($payment->status, ['pending', 'initiated'], true)
+                    && $payment->reference === $request->reference, 403);
+                abort_unless($request->boolean('category_supported'), 409, 'Open this category bill in the updated checkout.');
+            }
             if ($payment->status === 'success') {
                 return response()->json(
                     [

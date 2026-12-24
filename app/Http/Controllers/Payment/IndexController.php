@@ -325,6 +325,11 @@ class IndexController extends Controller
 
     public function initiate_payment(Request $request)
     {
+        if ((string) $request->input('udf2') === '1' && $request->filled('udf9')) {
+            abort_unless(config('category.enabled') && config('category.online'), 422, 'Online category payment unavailable.');
+            $request->validate(['udf9' => 'required|string|max:250']);
+            \App\Services\CategoryCashback::decode($request->udf9);
+        }
         $post = $request->all();
 
         $validator = Validator::make($request->all(), [

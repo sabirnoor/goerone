@@ -24,11 +24,21 @@ class ServiceMaster extends Model
         return $code;
     }
 
+    public static function assigned(int $agency, array $stores)
+    {
+        $ids = array_unique(array_map('intval', $stores));
+        return static::where('AgencyID', $agency)->whereIn('id',
+            \Illuminate\Support\Facades\DB::table('store_service_mapping')
+                ->where('AgencyID', $agency)->whereIn('store_id', $ids)
+                ->groupBy('service_id')->havingRaw('COUNT(DISTINCT store_id) = ?', [count($ids)])
+                ->select('service_id'));
+    }
+
     // Retiring a service must not strand previously purchased vouchers.
     public static function billOptions(Store $store)
     {
         return static::where('AgencyID', $store->AgencyID)
-            ->where(fn ($q) => $q->where('status', true)->orWhereIn('id',
+            ->where(fn ($q) => $q->whereIn('id', static::assigned($store->AgencyID, [$store->id])->where('status', true)->select('id'))->orWhereIn('id',
                 Vouchers::where('AgencyID', $store->AgencyID)->where('store_id', $store->id)
                     ->whereNotNull('service_id')->select('service_id')
             ));

@@ -469,6 +469,11 @@ class RewardService
                 ->on('redemption.AgencyID', '=', 'reward_wallet_temp.AgencyID')
                 ->on('redemption.user_id', '=', 'reward_wallet_temp.payee_id'))
             ->addSelect(RewardBill::paymentColumns('redemption'))
+            ->addSelect(['category_snapshot' => DB::table('store_swipe_checkouts as sc')
+                ->select('sc.category_quote')->whereColumn('sc.agency_id', 'redemption.AgencyID')
+                ->whereColumn('sc.redemption_id', 'redemption.redemption_id')
+                ->whereColumn('sc.customer_id', 'redemption.user_id')->whereColumn('sc.store_id', 'redemption.stores_id')
+                ->whereColumn('sc.reference', RewardBill::saleReference('redemption'))->limit(1)])
             // ->where('reward_wallet_temp.status', RewardWalletTemp::STATUS_SUCCESS)
             ->orderBy('reward_wallet_temp.id', 'desc')
             // ->where(
@@ -526,6 +531,20 @@ class RewardService
         // Transform items
         $transformedItems = $paginator->getCollection()->map(function ($transaction) use ($customerId, &$runningBalance) {
 
+            if ($transaction->category_snapshot) {
+                $snapshot = json_decode($transaction->category_snapshot, true, 512, JSON_THROW_ON_ERROR);
+                foreach ($snapshot['bill_names'] ?? [] as $id => $name) {
+                    if ($id && !in_array($id, array_column($snapshot['offers'], 'service_id'))) {
+                        $snapshot['offers'][] = ['service_id' => $id, 'service_name' => $name,
+                            'rewardtype' => 0, 'rewardvalue' => 0, 'max_reward_value' => 0, 'reward_id' => 0];
+                    }
+                }
+                $transaction->categories = [
+                    'lines' => array_map(fn ($line) => array_diff_key($line, ['commission_paise' => true]), $snapshot['lines']),
+                    'offers' => CategoryCashback::publicOffers($snapshot['offers']),
+                ];
+            }
+            unset($transaction->category_snapshot);
             $transaction->paid_amount = RewardBill::paidAmount($transaction);
             $transaction->makeHidden(['discountCust', 'sale_status', 'sale_ref', 'is_cash', 'wallet_debit', 'coin_debit', 'voucher_value']);
 

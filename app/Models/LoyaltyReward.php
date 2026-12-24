@@ -79,6 +79,9 @@ class LoyaltyReward extends Model
     /** null when the admin-only values are complete and valid, else the message to show. */
     public static function adminFieldsError($r): ?string
     {
+        if (!empty($r->category_service_id) && ($r->discount_enabled !== null || (float) $r->rewardvalue <= 0)) {
+            return 'Category offers require cashback without instant discounts.';
+        }
         if ((float) $r->rewardvalue > 0 && (float) $r->max_reward_value <= 0) {
             return 'Enter the Maximum cashback value when a cashback value is set.';
         }
@@ -247,6 +250,10 @@ class LoyaltyReward extends Model
             ->where(function ($query) use ($User) {
                 if ($User->UserType == 1) {
                     $query->where('reward.AgencyID', $User->id);
+                } elseif ($User instanceof Store) {
+                    $query->where('reward.AgencyID', $User->AgencyID)
+                        ->where('stores_mapping.AgencyID', $User->AgencyID)
+                        ->where('stores_mapping.stores_id', $User->id);
                 } else {
                     // $query->where('reward.UserSysId', $User->id);
                     $query->where('reward.UserSysId', $User->id)
@@ -261,6 +268,7 @@ class LoyaltyReward extends Model
             })
             ->where('reward.parent_id', 0)
             ->where('reward.isdefault', 0)
+            ->where('reward.isMultipleReward', 0)
             ->groupBy('reward.reward_id')
             ->orderBy('reward.reward_id', 'DESC');
             // ->paginate($perPage);
@@ -364,6 +372,10 @@ class LoyaltyReward extends Model
             ->where(function ($query) use ($User) {
                 if ($User->UserType == 1) {
                     $query->where('reward.AgencyID', $User->id);
+                } elseif ($User instanceof Store) {
+                    $query->where('reward.AgencyID', $User->AgencyID)
+                        ->where('stores_mapping.AgencyID', $User->AgencyID)
+                        ->where('stores_mapping.stores_id', $User->id);
                 } else {
                     $query->where('reward.UserSysId', $User->id)
                     ->orWhereExists(function ($subQuery) use ($User) {
@@ -430,7 +442,7 @@ class LoyaltyReward extends Model
                     ->whereRaw('stores_mapping.reward_id = reward.reward_id')
                     ->where('stores_mapping.isdelete', 0)
                     ->where('stores_mapping.stores_id', $post['stores_id']);
-            })->where('reward.is_active', 1)
+            })->where('reward.is_active', 1)->whereNull('reward.category_service_id')->where('reward.isMultipleReward', 0)
             ->groupBy('reward.reward_id')
             ->orderBy('reward.reward_id', 'DESC')
             ->paginate($perPage);
@@ -489,7 +501,7 @@ class LoyaltyReward extends Model
                     ->where('stores_mapping.isdelete', 0);
             })
             ->whereIn('stores_mapping.stores_id', $storeIds)
-            ->where('reward.is_active', 1)
+            ->where('reward.is_active', 1)->whereNull('reward.category_service_id')->where('reward.isMultipleReward', 0)
             ->where(function ($q) use ($now) {
                 $q->whereNull('reward.start_date')
                     ->orWhere('reward.start_date', '<=', $now);
@@ -542,7 +554,7 @@ class LoyaltyReward extends Model
             })
             ->leftJoin('loyalty_program', 'loyalty_program.program_id', '=', 'reward.program_id')
             ->whereIn('stores_mapping.stores_id', $storeIds)
-            ->where('reward.is_active', 1)
+            ->where('reward.is_active', 1)->whereNull('reward.category_service_id')->where('reward.isMultipleReward', 0)
             ->where(fn ($q) => $q->whereNull('reward.start_date')->orWhere('reward.start_date', '<=', $now))
             ->where(fn ($q) => $q->whereNull('reward.end_date')->orWhere('reward.end_date', '>=', $now));
 
@@ -705,7 +717,7 @@ class LoyaltyReward extends Model
                     }
                 })->where('loyalty_card.card_id', $userInfo->card_id)
                 ->where('reward.AgencyID', $User->AgencyID)
-                ->where('reward.is_active', 1)
+                ->where('reward.is_active', 1)->whereNull('reward.category_service_id')->where('reward.isMultipleReward', 0)
                 ->where('stores_mapping.AgencyID', $User->AgencyID)->where('stores_mapping.isdelete', 0)
                 ->orderBy('loyalty_card.card_id', 'DESC')->get();
             return $responsedata;
@@ -757,7 +769,7 @@ class LoyaltyReward extends Model
                 'reward.program_id'
             )
             ->where('reward.AgencyID', $AgencyID)
-            ->where('reward.is_active', 1)
+            ->where('reward.is_active', 1)->whereNull('reward.category_service_id')->where('reward.isMultipleReward', 0)
             ->whereExists(function ($subQuery) use ($post) {
                 $subQuery->select(DB::raw(1))
                     ->from('stores_mapping')
@@ -903,6 +915,11 @@ class LoyaltyReward extends Model
         $root = LoyaltyReward::where('AgencyID', $AgencyID)->where('reward_id', $rootId)->first();
         if (!$root) {
             return [false, 'Reward not found.'];
+        }
+        if ($root->category_service_id && (!config('category.enabled') ||
+            !ServiceMaster::assigned($AgencyID, [self::getCreatedByStore($rootId)])
+                ->where('status', true)->lockForUpdate()->find($root->category_service_id))) {
+            return [false, 'Select an active product or service assigned to the originating store.'];
         }
         if ($error = self::adminFieldsError($root)) {
             return [false, $error];

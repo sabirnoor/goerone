@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\StoreSettlements;
+use App\Services\SettlementCategoryBreakdown;
 use App\Services\StoreSettlementService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -186,7 +187,14 @@ class StoreSettlementController extends Controller
 
     public function storeShow(Request $request, $id)
     {
-        return $this->storeScope($request)->with(['items.redemption', 'payments'])->findOrFail($id);
+        return $this->withCategories($this->storeScope($request)->with(['items.redemption', 'payments'])->findOrFail($id));
+    }
+
+    private function withCategories(StoreSettlements $settlement): StoreSettlements
+    {
+        SettlementCategoryBreakdown::attach($settlement->items, (int) $settlement->AgencyID, (int) $settlement->store_id);
+
+        return $settlement;
     }
 
     /** Store panel (read only): the store's own due transactions with their approval status */
@@ -281,7 +289,7 @@ class StoreSettlementController extends Controller
             $query->where('AgencyID', $this->agencyId($request->user()));
         }
 
-        return $query->findOrFail($id);
+        return $this->withCategories($query->findOrFail($id));
     }
 
     /**

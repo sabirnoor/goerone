@@ -401,6 +401,11 @@ class WalletController extends Controller
     {
         $user = $request->user();
         $perPage = (isset($request->per_page) && $request->per_page > 0) ? $request->per_page : 25;
+        $perPage = min(100, (int) $perPage);
+        abort_unless($user instanceof Store || ($user instanceof User && (int) $user->active === 1), 403);
+        if ($user instanceof User && (int) $user->UserType !== 1) {
+            $request->merge(['customer_id' => $user->id]);
+        }
         $mode = (isset($request->mode) && $request->mode > 0) ? $request->mode : '';
         if (isset($request->mode) && $request->mode !== 'web') {
             $validator = Validator::make($request->all(), [
@@ -453,8 +458,19 @@ class WalletController extends Controller
             }
             return DB::transaction(function () use ($validated, $perPage, $authUser) {
                 $result = $this->rewardService->getCustomerLedgerTemp($validated['customer_id'] ?? null, $validated['AgencyID'], $perPage, $validated);
+                if ($authUser instanceof User && (int) $authUser->UserType !== 1) {
+                    $result->getCollection()->each->makeHidden(['categories']);
+                }
                 if ($authUser instanceof Store) {
                     $result->getCollection()->each->makeHidden(['points', 'balance_points', 'amount', 'running_balance']);
+                    foreach ($result->getCollection() as $entry) {
+                        if ($entry->categories) {
+                            $entry->categories = [
+                                'lines' => array_map(fn ($line) => array_intersect_key($line, ['service_id' => true, 'amount_paise' => true]), $entry->categories['lines']),
+                                'offers' => array_map(fn ($offer) => array_intersect_key($offer, ['service_id' => true, 'service_name' => true]), $entry->categories['offers']),
+                            ];
+                        }
+                    }
                     unset($result->balance_summary);
                 }
                 return response()->json([
@@ -490,6 +506,9 @@ class WalletController extends Controller
             ],
             'remarks' => ['nullable', 'string', 'max:500'],
             'is_rejected' => ['sometimes', 'boolean'],
+            'category_review' => 'sometimes|array|max:42',
+            'category_review.*' => 'array:service_id',
+            'category_review.*.service_id' => 'required|integer|min:0',
             'uploaded_bill' => [
                 'extensions:png,jpg,jpeg,pdf',
                 'nullable',
@@ -554,6 +573,8 @@ class WalletController extends Controller
                         'message' => 'This reward has already been processed.'], 409);
                 }
 
+                $review = $lockedRow->status === RewardWalletTemp::STATUS_PENDING
+                    ? \App\Services\CategoryReview::prepare($sale, $lockedRow, $request, $storeId, (bool) $is_rejected) : [];
                 $card = null;
                 $result = null;
 
@@ -604,6 +625,12 @@ class WalletController extends Controller
                     if ($request->hasFile('uploaded_bill') || !$lockedRow->uploaded_bill) {
                         $billUrl = app(RewardBill::class)->save($sale, $request->file('uploaded_bill'));
                     }
+                    if ($review) {
+                        $payload['points'] = bcdiv((string) $review['points'], '100', 2);
+                        $payload['balance_points'] = bcadd(bcsub((string) ($lockedRow->balance_points ?? 0),
+                            (string) $lockedRow->points, 2), $payload['points'], 2);
+                        $lockedRow->points = $payload['points'];
+                    }
                     $payload['uploaded_bill'] = $billUrl ?? $lockedRow->uploaded_bill;
                     RewardWalletTemp::where('id', $request->ledger_id)->where('AgencyID', $AgencyID)->update($payload);
 
@@ -649,6 +676,9 @@ class WalletController extends Controller
                     $result = $card ? ['scratch_card_id' => $card->id, 'expires_at' => $card->expires_at->toDateTimeString()] : null;
                 }
 
+                if ($review) {
+                    \App\Services\CategoryReview::record($review, $request->user()->id, $storeId);
+                }
                 return response()->json([
                     'status' => [
                         'success' => true,
@@ -659,6 +689,9 @@ class WalletController extends Controller
                 ]);
             });
         } catch (\Throwable $th) {
+            if ($th instanceof \Illuminate\Validation\ValidationException || $th instanceof \Symfony\Component\HttpKernel\Exception\HttpException) {
+                throw $th;
+            }
             // An after-commit notification can fail after the receipt is already permanent.
             if ($billUrl && !RewardWalletTemp::whereKey($request->ledger_id)->where('uploaded_bill', $billUrl)->exists()) {
                 $this->removeUploadedBill($billUrl);

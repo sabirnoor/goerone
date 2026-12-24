@@ -806,6 +806,8 @@ class StoreSettlementService
         $next = array_filter($next);
         $summary['next_expected_on'] = $next ? min($next) : null;
 
+        SettlementCategoryBreakdown::attach($list->getCollection(), $agencyId, $storeId);
+
         return ['data' => $list, 'summary' => $summary];
     }
 

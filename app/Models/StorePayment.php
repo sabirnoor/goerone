@@ -8,6 +8,7 @@ class StorePayment extends Model
 {
     protected $fillable = [
         'service_id',
+        'category_lines',
         'store_id',
         'AgencyID',
         'UserSysId',
@@ -31,6 +32,7 @@ class StorePayment extends Model
     }
 
     protected $casts = [
+        'category_lines' => 'array',
         'gateway_response' => 'array',
         'qr_generated_at'  => 'datetime',
         'expires_at'       => 'datetime',

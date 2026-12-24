@@ -195,10 +195,10 @@ class VouchersController extends Controller
 
                     $serviceId = $request->filled('service_id') ? (int) $request->service_id : null;
                     if ($serviceId) {
-                        $service = ServiceMaster::where('AgencyID', $AgencyID)->find($serviceId);
-                        if (! $service || (! $service->status && ! Vouchers::where('AgencyID', $AgencyID)
-                            ->where('service_id', $serviceId)->whereKey($request->id)->exists())) {
-                            throw new \DomainException('Select an active service.');
+                        $service = ServiceMaster::where('AgencyID', $AgencyID)->lockForUpdate()->find($serviceId);
+                        if (! $service || (! $service->status && ((int) $request->is_active === 1 || ! Vouchers::where('AgencyID', $AgencyID)
+                            ->where('service_id', $serviceId)->whereKey($request->id)->exists()))) {
+                            throw new \DomainException('Select an active product or service.');
                         }
                     }
 
@@ -208,8 +208,12 @@ class VouchersController extends Controller
                         $stores_ids = $isWelcome ? [['id' => null]] : json_decode($request->stores_id, 1);
                         if (count($stores_ids) > 0) {
                             foreach ($stores_ids as $vl) {
+                                if ($user instanceof Store && ((int) $vl['id'] !== (int) $user->id || $isWelcome)) {
+                                    throw new \DomainException('Invalid voucher store.');
+                                }
                                 if ($serviceId && ((! $isAgency && (! ($user instanceof Store) || (int) $vl['id'] !== (int) $user->id))
-                                    || ! Store::where('AgencyID', $AgencyID)->whereKey($vl['id'])->exists())) {
+                                    || ! Store::where('AgencyID', $AgencyID)->whereKey($vl['id'])->exists()
+                                    || ! ServiceMaster::assigned($AgencyID, [$vl['id']])->whereKey($serviceId)->exists())) {
                                     throw new \DomainException('Invalid store for this service voucher.');
                                 }
                                 $exists = false;
@@ -298,6 +302,10 @@ class VouchersController extends Controller
                                             throw new \DomainException('Invalid store for this service voucher.');
                                         }
                                         if ($row->service_id && ! $request->has('service_id') && ! $isWelcome) {
+                                            if ((int) $dataSet['is_active'] === 1 && !ServiceMaster::where('AgencyID', $AgencyID)
+                                                ->where('status', true)->lockForUpdate()->find($row->service_id)) {
+                                                throw new \DomainException('Select an active product or service.');
+                                            }
                                             unset($dataSet['service_id']);
                                         }
                                         // a bought voucher can only be switched off; welcome codes keep their own value
@@ -726,34 +734,41 @@ class VouchersController extends Controller
             ]);
         }
 
-        $voucher = Vouchers::where('id', $request->id)->where('AgencyID', $user->id)->first();
-        if (! $voucher) {
-            return ['status' => ['success' => false, 'httpStatus' => 404], 'message' => 'Voucher not found'];
-        }
-        if ((int) $voucher->approval_status !== 0) {
-            return ['status' => ['success' => false, 'httpStatus' => 422], 'message' => 'Voucher is not pending approval'];
-        }
+        return DB::transaction(function () use ($request, $user) {
+            $voucher = Vouchers::where('id', $request->id)->where('AgencyID', $user->id)->lockForUpdate()->first();
+            if (! $voucher) {
+                return ['status' => ['success' => false, 'httpStatus' => 404], 'message' => 'Voucher not found'];
+            }
+            if ((int) $voucher->approval_status !== 0) {
+                return ['status' => ['success' => false, 'httpStatus' => 422], 'message' => 'Voucher is not pending approval'];
+            }
 
-        if ($request->action === 'approve') {
-            $voucher->update([
-                'approval_status' => 1,
-                'is_active' => 1,
-                'reject_reason' => null,
-                'reviewed_by' => $user->id,
-                'reviewed_at' => now(),
-            ]);
-            $msg = 'Voucher approved and is now live';
-        } else {
-            $voucher->update([
-                'approval_status' => 2,
-                'is_active' => 0,
-                'reject_reason' => trim($request->reject_reason),
-                'reviewed_by' => $user->id,
-                'reviewed_at' => now(),
-            ]);
-            $msg = 'Voucher rejected';
-        }
+            if ($request->action === 'approve') {
+                if ($voucher->service_id && !ServiceMaster::assigned($user->id, [$voucher->store_id])
+                    ->where('status', true)->lockForUpdate()->find($voucher->service_id)) {
+                    return ['status' => ['success' => false, 'httpStatus' => 422],
+                        'message' => 'Select an active product or service assigned to this store.'];
+                }
+                $voucher->update([
+                    'approval_status' => 1,
+                    'is_active' => 1,
+                    'reject_reason' => null,
+                    'reviewed_by' => $user->id,
+                    'reviewed_at' => now(),
+                ]);
+                $msg = 'Voucher approved and is now live';
+            } else {
+                $voucher->update([
+                    'approval_status' => 2,
+                    'is_active' => 0,
+                    'reject_reason' => trim($request->reject_reason),
+                    'reviewed_by' => $user->id,
+                    'reviewed_at' => now(),
+                ]);
+                $msg = 'Voucher rejected';
+            }
 
-        return ['status' => ['success' => true, 'httpStatus' => 200], 'message' => $msg];
+            return ['status' => ['success' => true, 'httpStatus' => 200], 'message' => $msg];
+        });
     }
 }

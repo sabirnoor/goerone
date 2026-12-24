@@ -43,7 +43,7 @@ final class RewardBill
         return "$base/$directory/$name";
     }
 
-    public static function paymentColumns(string $sale): array
+    public static function saleReference(string $sale)
     {
         if (!in_array($sale, ['r', 'redemption'], true)) {
             throw new RuntimeException('Invalid sale alias');
@@ -54,6 +54,12 @@ final class RewardBill
             $reference = DB::raw("CAST($reference AS BINARY)");
         }
 
+        return $reference;
+    }
+
+    public static function paymentColumns(string $sale): array
+    {
+        $reference = self::saleReference($sale);
         $coins = DB::table('reward_wallet as c')
             ->whereColumn('c.AgencyID', "$sale.AgencyID")
             ->whereColumn('c.customer_id', "$sale.user_id")

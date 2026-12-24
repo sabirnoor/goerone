@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\RewardBill;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
@@ -403,7 +404,7 @@ class LoyaltyRedemption extends Model
     }
 
 
-    public static function StoreRedeemLedger($User, $perPage, $post = array())
+    public static function StoreRedeemLedger($User, $perPage, $post = array(), bool $includePayments = false)
     {
         $applyFilters = function ($query) use ($User, $post) {
             $query->leftJoin('stores', 'stores.id', '=', 'redemption.stores_id')->leftJoin('users', 'users.id', '=', 'redemption.user_id')
@@ -457,6 +458,12 @@ class LoyaltyRedemption extends Model
         ];
 
         if (!empty($User->id) && $User->id > 0) {
+            if ($includePayments) {
+                $sumColumns[] = DB::raw("COALESCE(SUM(CASE WHEN redemption.status = 'completed'
+                    AND redemption.is_cash = 1 AND redemption.order_amount >= COALESCE(redemption.discountCust, 0)
+                    THEN redemption.order_amount - COALESCE(redemption.discountCust, 0) ELSE 0 END), 0) AS cash_collected");
+            }
+
             // 1) All redemptions of the single store (no groupBy)
             $redemptions = $applyFilters(
                 LoyaltyRedemption::select(array_merge(['redemption.*'], $storeColumns))
@@ -476,6 +483,35 @@ class LoyaltyRedemption extends Model
                     'total_store_discount'      => $totals->total_store_discount ?? 0,
                 ],
             ];
+            if ($includePayments) {
+                $responsedata['totals']['cash_collected'] = $totals->cash_collected;
+                $online = $applyFilters(DB::table('redemption'))
+                    ->where('redemption.status', 'completed')->where('redemption.is_cash', 0)
+                    ->select(['redemption.status as sale_status', 'redemption.referneceNo as sale_ref',
+                        'redemption.order_amount', 'redemption.discountCust', 'redemption.is_cash'])
+                    ->addSelect(RewardBill::paymentColumns('redemption'))
+                    ->addSelect(['matching_sales' => DB::table('redemption as other')
+                        ->whereColumn('other.AgencyID', 'redemption.AgencyID')
+                        ->whereColumn('other.user_id', 'redemption.user_id')
+                        ->whereColumn('other.referneceNo', RewardBill::saleReference('redemption'))
+                        ->where('other.status', 'completed')->where('other.is_cash', 0)
+                        ->selectRaw('COUNT(*)')]);
+
+                // Reuse receipt reconciliation. Do not treat a missing debit as the gross bill value.
+                $received = '0.00';
+                $unverified = 0;
+                foreach ($online->cursor() as $sale) {
+                    // One customer debit must never be attributed to two completed sales.
+                    $paid = (int) $sale->matching_sales === 1 ? RewardBill::paidAmount($sale) : null;
+                    if ($paid === null) {
+                        $unverified++;
+                        continue;
+                    }
+                    $received = bcadd($received, $paid, 2);
+                }
+                $responsedata['totals']['online_payments_received'] = $received;
+                $responsedata['totals']['unverified_online_count'] = $unverified;
+            }
         } else {
             // All stores: keep grouped summary per store
             $responsedata = $applyFilters(

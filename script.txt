@@ -1239,3 +1239,70 @@ CREATE TABLE `store_swipe_checkouts` (
 
     KEY `swipe_holds` (`agency_id`, `store_id`, `customer_id`, `expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Category cashback, 23 December 2026. Run only this block once, before deployment.
+ALTER TABLE reward
+    ADD COLUMN category_service_id BIGINT UNSIGNED NULL,
+    ADD COLUMN isMultipleReward TINYINT(1) NOT NULL DEFAULT 0,
+    ADD COLUMN multiple_agency BIGINT UNSIGNED GENERATED ALWAYS AS
+        (CASE WHEN isMultipleReward = 1 THEN AgencyID ELSE NULL END) STORED,
+    ADD UNIQUE KEY one_multiple_reward (multiple_agency),
+    ADD INDEX category_lookup (AgencyID, category_service_id, is_active);
+
+INSERT INTO reward (parent_id, AgencyID, UserSysId, program_id, reward_name, description,
+    points_required, is_active, approval_status, dealtype, rewardtype, dealvalue, ownervalue,
+    custvalue, ordervalue, discount_enabled, goerone_discount_type, goerone_discount_source,
+    store_disc_type, store_disc_value, rewardvalue, maxdiscount_slabs, store_maxdiscount_slabs,
+    max_reward_value, isdefault, isMultipleReward, created_at, updated_at)
+SELECT 0, AgencyID, MIN(UserSysId), NULL, 'Multiple category rewards', 'System reward for itemized cashback',
+    0,1,1,0,0,0,0,0,0,NULL,0,0,0,0,0,'[]','[]',0,0,1,NOW(),NOW()
+FROM reward WHERE isdefault=1 GROUP BY AgencyID HAVING COUNT(*)=1;
+
+ALTER TABLE store_swipe_checkouts ADD COLUMN category_quote JSON NULL;
+
+CREATE TABLE redemption_categories (
+    agency_id BIGINT UNSIGNED NOT NULL,
+    redemption_id BIGINT UNSIGNED NOT NULL,
+    service_id BIGINT UNSIGNED NOT NULL,
+    reward_id BIGINT UNSIGNED NOT NULL,
+    amount_paise BIGINT UNSIGNED NOT NULL,
+    cashback_paise BIGINT UNSIGNED NOT NULL,
+    commission_paise BIGINT UNSIGNED NOT NULL,
+    review JSON NULL,
+    reviewed_at DATETIME NULL,
+    reviewed_by BIGINT UNSIGNED NULL,
+    reviewer_store BIGINT UNSIGNED NULL,
+    PRIMARY KEY (agency_id, redemption_id, service_id),
+    KEY category_reward_report (agency_id, reward_id)
+) ENGINE=InnoDB;
+
+-- Store Panel category QR bills, 23 December 2026. Run once after the category cashback block.
+ALTER TABLE store_payments ADD COLUMN category_lines JSON NULL;
+
+-- UAT only. Run once after the category reward schema.
+ALTER TABLE service_masters
+    ADD item_type ENUM('service','product') NOT NULL DEFAULT 'service',
+    ADD created_by_store BIGINT UNSIGNED NULL,
+    ADD owner_scope BIGINT UNSIGNED GENERATED ALWAYS AS (COALESCE(created_by_store,0)) STORED,
+    DROP INDEX uq_service_agency_name,
+    ADD UNIQUE KEY uq_service_owner_name (AgencyID,owner_scope,item_type,service_name);
+
+CREATE TABLE store_service_mapping (
+    AgencyID BIGINT UNSIGNED NOT NULL,
+    store_id BIGINT UNSIGNED NOT NULL,
+    service_id BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (AgencyID,store_id,service_id),
+    INDEX idx_catalog_service (AgencyID,service_id,store_id),
+    FOREIGN KEY (service_id) REFERENCES service_masters(id) ON DELETE RESTRICT
+) ENGINE=InnoDB;
+
+INSERT INTO store_service_mapping (AgencyID,store_id,service_id)
+SELECT x.AgencyID,x.store_id,x.service_id FROM (
+    SELECT AgencyID,store_id,service_id FROM vouchers WHERE service_id IS NOT NULL
+    UNION SELECT AgencyID,store_id,service_id FROM store_payments WHERE service_id IS NOT NULL
+    UNION SELECT r.AgencyID,m.stores_id,r.category_service_id FROM reward r
+        JOIN stores_mapping m ON m.reward_id=r.reward_id AND m.AgencyID=r.AgencyID
+        WHERE m.isdelete=0 AND r.category_service_id IS NOT NULL
+) x JOIN stores st ON st.id=x.store_id AND st.AgencyID=x.AgencyID
+JOIN service_masters sm ON sm.id=x.service_id AND sm.AgencyID=x.AgencyID;

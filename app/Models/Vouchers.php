@@ -254,6 +254,8 @@ class Vouchers extends Model
             ->where(function ($query) use ($User) {
                 if ($User->UserType == 1) {
                     $query->where('vouchers.AgencyID', $User->id);
+                } elseif ($User instanceof Store) {
+                    $query->where('vouchers.AgencyID', $User->AgencyID)->where('vouchers.store_id', $User->id);
                 } else {
                     $query->where(function ($q) use ($User) {
                         $q->where('vouchers.UserSysId', $User->id)
