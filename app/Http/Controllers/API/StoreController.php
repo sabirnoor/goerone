@@ -83,6 +83,9 @@ class StoreController extends Controller
 
     public function fetchStore(Request $request)
     {
+        $validated = $request->validate(['is_active' => ['sometimes', 'boolean']]);
+        $activity = $validated['is_active'] ?? null;
+
         try {
             if ($request->isMethod('post')) {
                 $keyword = (isset($request->keyword) && !empty($request->keyword)) ? $request->keyword : '';
@@ -122,17 +125,31 @@ class StoreController extends Controller
                         }
                     })->when($statusFilter, function ($query) use ($statusFilter) {
                         $query->where('stores.registration_status', $statusFilter);
+                    })->when($activity !== null, function ($query) use ($activity) {
+                        $query->where(function ($status) use ($activity) {
+                            $status->where('stores.is_active', (int) $activity);
+                            if ($activity) {
+                                // Match the list's active default for legacy records.
+                                $status->orWhereNull('stores.is_active');
+                            }
+                        });
                     })->orderBy('created_at', 'desc')->paginate($perPage);
 
                 // Tab badges (admin only). Not affected by the keyword / tab filter.
                 $statusCounts = null;
                 if ($user && $user->UserType == 1) {
-                    $statusCounts = Store::where('AgencyID', $user->id)
+                    $groups = Store::where('AgencyID', $user->id)
                         ->select('registration_status', DB::raw('COUNT(*) as total'))
+                        ->selectRaw('COUNT(CASE WHEN is_active = 0 THEN 1 END) as inactive_count')
                         ->groupBy('registration_status')
-                        ->pluck('total', 'registration_status');
+                        ->get();
+                    $statusCounts = $groups->pluck('total', 'registration_status');
+                    $inactive = (int) $groups->sum('inactive_count');
+                    $total = (int) $groups->sum('total');
                     $statusCounts = [
-                        'all' => (int) $statusCounts->sum(),
+                        'all' => $total,
+                        'active' => $total - $inactive,
+                        'inactive' => $inactive,
                         'draft' => (int) ($statusCounts[Store::STATUS_DRAFT] ?? 0),
                         'pending' => (int) ($statusCounts[Store::STATUS_PENDING] ?? 0),
                         'approved' => (int) ($statusCounts[Store::STATUS_APPROVED] ?? 0),
