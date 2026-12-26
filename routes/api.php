@@ -202,6 +202,7 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
     Route::post('referrals/summary', [ReferralReportController::class, 'summary']);
     Route::prefix('report')->group(function () {
         Route::post('referrals', [ReferralReportController::class, 'report']);
+        Route::post('vouchers', [\App\Http\Controllers\VoucherReportController::class, 'report'])->middleware('throttle:60,1');
         // Paid members by tier
         Route::post('paid-members-tier', [ReportController::class, 'paidMembersByTier']);
         Route::post('paid-members-tier/members', [ReportController::class, 'paidMembersList']);
