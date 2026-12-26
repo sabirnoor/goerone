@@ -106,6 +106,7 @@ class LoyaltyController extends Controller
     private const DISCOUNT_RULE = 'regex:/^[0-9]{1,12}(\.[0-9]{1,2})?$/';
 
     private const SWIPE_RULES = [
+        'voucher_code' => 'nullable|string|max:100',
         'category_payload' => 'nullable|string|max:250',
         'expected_cashback_paise' => 'sometimes|integer|min:0',
         'pg_fee' => 'sometimes|boolean',
@@ -367,14 +368,14 @@ class LoyaltyController extends Controller
         }
 
         if ($request->filled('category_payload')) {
-            abort_if($request->filled('membershipId') || $request->filled('voucher_code'), 422,
-                'Category cashback requires an existing membership and cannot be combined with vouchers.');
+            abort_if($request->filled('membershipId'), 422,
+                'Category cashback requires an existing membership.');
         }
         $swipes = app(StoreSwipeService::class);
         return $swipes->synchronized($store, $user, function () use ($swipes, $input, $store, $request, $user, $AgencyID, $UserSysId, $agencyUser) {
-            if (($request->filled('voucher_code') || $request->filled('membershipId')) && StorePayment::where('AgencyID', $AgencyID)
+            if ($request->filled('membershipId') && StorePayment::where('AgencyID', $AgencyID)
                 ->where('store_id', $store->id)->where('reference', $input['ref'])->first()?->category_lines) {
-                abort(422, 'Vouchers and membership purchases cannot be combined with a category bill.');
+                abort(422, 'Membership purchases cannot be combined with a category bill.');
             }
             $cashKey = null;
             if (!empty($input['is_cash']) && isset($input['category_payload'])) {
@@ -908,7 +909,10 @@ class LoyaltyController extends Controller
                                 $voucher_code,
                                 $request->order_amount,
                                 'CustomerUsed',
-                                $referneceNo
+                                $referneceNo,
+                                storeId: $storeData->id,
+                                expectedAllocation: $quote['allocation'] ?? null,
+                                categoryLines: $quote['category']['lines'] ?? []
                             );
                             $BookingAmount = (float) ($validate['payable'] ?? 0);
                         }

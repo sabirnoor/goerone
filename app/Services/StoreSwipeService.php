@@ -177,7 +177,7 @@ class StoreSwipeService
             }
         }
         $wire = $input['category_payload'] ?? null;
-        $category = null;
+        $category = $allocation = null;
         $saved = $existing->category_quote ?? null;
         $itemized = !empty($bill?->category_lines);
         if ($itemized) {
@@ -190,6 +190,19 @@ class StoreSwipeService
                 $this->conflict('The category breakdown changed. Scan the bill again.');
             }
         }
+        if (($itemized || $wire) && !empty($input['voucher_code'])) {
+            abort_if(!empty($input['is_cash']) || ($bill && !$itemized), 422, 'Invalid voucher payment.');
+            try {
+                $validated = app(Voucher\VoucherRedeemService::class)->validate(
+                    $customer, $input['voucher_code'], $amount, $store->id, null, $amount, $itemized ? $ref : null
+                );
+                $allocation = Voucher\ServiceBillRule::allocation(
+                    $validated['voucher'], $itemized ? $bill->category_lines : CategoryCashback::decode($wire)
+                );
+            } catch (\App\Exceptions\VoucherException $e) {
+                abort(422, $e->getMessage());
+            }
+        }
         if ($saved && (!$wire || (!$active && empty($input['pg_fee'])))) {
             $this->conflict($review);
         }
@@ -199,7 +212,7 @@ class StoreSwipeService
             abort_if(($reserve || !empty($input['pg_fee'])) && !config('category.online'), 422, 'Use wallet payment for category cashback.');
             abort_if(!empty($input['pg_fee']) && !$saved, 409, 'Missing category reservation.');
             [$reward, $category] = CategoryCashback::quote($store, $customer, $wire, $amount,
-                $rewardId ? (int) $rewardId : null, $saved, $itemized, $bill?->category_lines ?? []);
+                $rewardId ? (int) $rewardId : null, $saved, $itemized, $bill?->category_lines ?? [], $allocation);
             $cashback = array_sum(array_column($category['lines'], 'cashback_paise'));
             $pricing = [
                 'commission' => bcdiv((string) array_sum(array_column($category['lines'], 'commission_paise')), '100', 2),
@@ -262,7 +275,7 @@ class StoreSwipeService
         }
         $expires = $holdsSlot ? ($active ? $existing->expires_at : $expires->toDateTimeString()) : null;
 
-        return compact('category', 'state', 'pricing', 'reward', 'discount', 'expires');
+        return compact('allocation', 'category', 'state', 'pricing', 'reward', 'discount', 'expires');
     }
 
     public function record(Store $store, User $customer, string $ref, int $amount, ?int $rewardId, array $quote, int $id, bool $applied): void

@@ -267,6 +267,96 @@ class StoreSwipeTest extends TestCase
         $this->assertSame('0.00', $quote['discount']);
     }
 
+    private function voucherFixtures(): void
+    {
+        $this->categoryFixtures();
+        DB::unprepared("
+            ALTER TABLE stores ADD store_name TEXT;
+            ALTER TABLE stores ADD address TEXT;
+            ALTER TABLE stores ADD phone TEXT;
+            ALTER TABLE store_payments ADD category_lines TEXT;
+            ALTER TABLE store_payments ADD expires_at TEXT;
+            CREATE TABLE vouchers (id INTEGER PRIMARY KEY, store_id INTEGER, is_welcome INTEGER, service_id INTEGER, redemption_type INTEGER);
+            CREATE TABLE voucher_stores (voucher_id INTEGER, store_id INTEGER);
+            CREATE TABLE customer_vouchers (id INTEGER PRIMARY KEY, AgencyID INTEGER, customer_id INTEGER, voucher_id INTEGER,
+                voucher_code TEXT, status TEXT, face_value NUMERIC, used_ref TEXT, used_at TEXT, updated_at TEXT);
+            INSERT INTO vouchers VALUES (2,5,0,11,3);
+            INSERT INTO customer_vouchers VALUES (7,1,8,2,'ITEM50','active',50,NULL,NULL,NULL);
+        ");
+    }
+
+    public function test_customer_categories_only_accept_general_vouchers(): void
+    {
+        $this->voucherFixtures();
+        $input = ['ref' => 'DIRECT', 'order_amount' => 300, 'voucher_code' => 'ITEM50', 'category_payload' => '1;11,101,10000;12,102,20000'];
+        try {
+            $this->service->checkout($this->store, $this->customer, $input);
+            $this->fail('Customer-entered category accepted for restricted voucher');
+        } catch (HttpException $e) {
+            $this->assertSame(422, $e->getStatusCode());
+        }
+        DB::table('vouchers')->update(['service_id' => null]);
+        DB::statement('CREATE TABLE users (id INTEGER, name TEXT)');
+        $request = Request::create('/', 'POST', $input + ['store_id' => 5]);
+        $request->setUserResolver(fn () => $this->customer);
+        $preview = app(\App\Http\Controllers\API\VouchersController::class)->vouchervalidate($request);
+        $this->assertSame(1250, $preview->getData(true)['data']['cashback_paise']);
+        $quote = $this->service->checkout($this->store, $this->customer, $input + ['expected_cashback_paise' => 1250]);
+        $this->assertSame([1666, 3334], $quote['allocation']['shares']);
+        $this->assertSame('12.50', $quote['pricing']['cashback']);
+        $result = app(\App\Services\Voucher\VoucherRedeemService::class)->redeem(
+            $this->customer, 'ITEM50', 300, 'CustomerUsed', 'DIRECT', storeId: 5,
+            expectedAllocation: $quote['allocation'], categoryLines: $quote['category']['lines']
+        );
+        $this->assertEquals(250, $result['payable']);
+    }
+
+    public function test_itemized_voucher_checkout_and_locked_redemption(): void
+    {
+        $this->voucherFixtures();
+        $lines = [['service_id' => 11, 'amount_paise' => 10000], ['service_id' => 12, 'amount_paise' => 20000]];
+        DB::table('store_payments')->insert(['AgencyID' => 1, 'store_id' => 5, 'customer_id' => 8, 'reference' => 'ITEM',
+            'amount' => 300, 'status' => 'initiated', 'expires_at' => now()->addMinutes(10), 'category_lines' => json_encode($lines)]);
+        $input = ['ref' => 'ITEM', 'order_amount' => 300, 'voucher_code' => 'ITEM50', 'category_payload' => '1;11,101,10000;12,102,20000'];
+        $quote = $this->service->checkout($this->store, $this->customer, $input);
+        $this->assertSame([5000, 0], $quote['category']['voucher']['shares']);
+        $redeem = fn () => app(\App\Services\Voucher\VoucherRedeemService::class)->redeem(
+            $this->customer, 'ITEM50', 300, 'CustomerUsed', 'ITEM', storeId: 5, expectedAllocation: $quote['allocation']
+        );
+        $this->assertEquals(250, $redeem()['payable']);
+        $this->expectException(\App\Exceptions\VoucherException::class);
+        $this->expectExceptionMessage('already been used');
+        $redeem();
+    }
+
+    public function test_itemized_voucher_uses_purchased_service_and_net_cashback(): void
+    {
+        $voucher = new \App\Models\CustomerVoucher(['face_value' => '50.01']);
+        $voucher->setRelation('voucher', (object) ['service_id' => 12, 'min_purchase_value' => 90, 'redemption_type' => 3]);
+        $voucher->setRelation('orderItem', (object) ['voucher_snapshot' => ['service_id' => 11]]);
+        $lines = [['service_id' => 11, 'amount_paise' => 10000], ['service_id' => 12, 'amount_paise' => 20000]];
+        $shares = \App\Services\Voucher\ServiceBillRule::allocation($voucher, $lines)['shares'];
+        $this->assertSame([5001, 0], $shares);
+        $offers = array_map(fn ($id) => ['service_id' => $id, 'reward_id' => $id,
+            'rewardtype' => 0, 'rewardvalue' => 10, 'max_reward_value' => 100, 'dealtype' => 0, 'dealvalue' => 2], [11, 12]);
+        $result = \App\Services\CategoryCashback::calculate($lines, $offers, 30000, false, true, $shares);
+        $this->assertSame([500, 2000], array_column($result, 'cashback_paise'));
+        $this->assertSame([200, 400], array_column($result, 'commission_paise'));
+        $voucher->orderItem->voucher_snapshot = ['service_id' => null];
+        $voucher->face_value = '50.00';
+        $this->assertSame([1666, 3334], \App\Services\Voucher\ServiceBillRule::allocation($voucher, $lines)['shares']);
+        foreach ([13, 11] as $service) {
+            $voucher->orderItem->voucher_snapshot = ['service_id' => $service];
+            $voucher->voucher->min_purchase_value = 101;
+            try {
+                \App\Services\Voucher\ServiceBillRule::allocation($voucher, $lines);
+                $this->fail('Missing service or insufficient matching amount accepted.');
+            } catch (\App\Exceptions\VoucherException $e) {
+                $this->assertStringContainsString('Matching purchases', $e->getMessage());
+            }
+        }
+    }
+
     public function test_category_quote_is_bound_to_bill_and_keeps_one_swipe(): void
     {
         $this->categoryFixtures();

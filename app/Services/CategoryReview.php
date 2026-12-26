@@ -50,7 +50,7 @@ final class CategoryReview
                 $fail('Select a category from the original bill or eligible offers.');
             }
         }
-        $verified = CategoryCashback::calculate($lines, $quote['offers'], (int) bcmul((string) $sale->order_amount, '100'), false, $storeBill);
+        $verified = CategoryCashback::calculate($lines, $quote['offers'], (int) bcmul((string) $sale->order_amount, '100'), false, $storeBill, $quote['voucher']['shares'] ?? []);
         $points = 0;
         foreach ($quote['lines'] as $i => $original) {
             $key = $original['service_id'];

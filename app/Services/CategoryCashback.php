@@ -102,7 +102,7 @@ final class CategoryCashback
     }
 
     // One service per offer and one row per service. Fixed benefits and caps apply once.
-    public static function calculate(array $lines, array $offers, int $total, bool $checkIds = true, bool $storeBill = false): array
+    public static function calculate(array $lines, array $offers, int $total, bool $checkIds = true, bool $storeBill = false, array $shares = []): array
     {
         abort_if(array_sum(array_column($lines, 'amount_paise')) !== $total, 422, 'Category amounts must match the bill.');
         $result = [];
@@ -124,19 +124,26 @@ final class CategoryCashback
                     (int) bcmul((string) $r['max_reward_value'], '100'));
                 if ($value > $best) {
                     $best = $value;
+                    $selected = $r;
                     $commission = self::benefit($amount, $r['dealtype'], $r['dealvalue'] ?? 0);
                     $id = (int) $r['reward_id'];
                 }
             }
             abort_if(!$known || $best > $amount || $commission < 0 || $commission > $amount, 422, 'Invalid category or offer.');
             abort_if($checkIds && $id !== $line['reward_id'], 409, 'Offers changed. Review the bill.');
+            // Preserve the original commission and offer. Cashback uses net spend.
+            $net = $amount - ($shares[count($result)] ?? 0);
+            if ($id && $net !== $amount) {
+                $best = $net < bcmul((string) ($selected['ordervalue'] ?? 0), '100', 2) ? 0
+                    : min($net, $best, self::benefit($net, $selected['rewardtype'], $selected['rewardvalue']));
+            }
             $result[$service] = ['service_id' => $service, 'reward_id' => $id, 'amount_paise' => $amount,
                 'cashback_paise' => $best, 'commission_paise' => $commission];
         }
         return array_values($result);
     }
 
-    public static function quote(Store $store, User $user, string $wire, int $amount, ?int $parent, ?string $saved, bool $storeBill = false, array $billLines = []): array
+    public static function quote(Store $store, User $user, string $wire, int $amount, ?int $parent, ?string $saved, bool $storeBill = false, array $billLines = [], ?array $voucher = null): array
     {
         $snapshot = $saved ? json_decode($saved, true, 512, JSON_THROW_ON_ERROR) : null;
         $offers = $snapshot['offers'] ?? self::offers($store, $user);
@@ -144,7 +151,7 @@ final class CategoryCashback
             abort(409, 'Category reservation changed.');
         }
         abort_unless($offers, 422, 'Category offers unavailable.');
-        $lines = self::calculate(self::decode($wire), $offers, $amount * 100, true, $storeBill);
+        $lines = self::calculate(self::decode($wire), $offers, $amount * 100, true, $storeBill, $voucher['shares'] ?? []);
         abort_unless(array_filter(array_column($lines, 'service_id')), 422, 'Choose a purchase category.');
         $ids = array_unique(array_filter(array_column($lines, 'reward_id')));
         $single = count($ids) === 1 ? reset($ids) : null;
@@ -158,6 +165,9 @@ final class CategoryCashback
         }
         unset($line);
         $data = compact('wire', 'offers', 'lines');
+        if ($voucher) {
+            $data['voucher'] = $voucher;
+        }
         if ($storeBill) {
             $data['store_bill'] = true;
             $data['bill_names'] = array_column($billLines, 'service_name', 'service_id');

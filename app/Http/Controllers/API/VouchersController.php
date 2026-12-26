@@ -578,7 +578,10 @@ class VouchersController extends Controller
         $post = $request->all();
         $validator = Validator::make($request->all(), [
             'store_id' => 'required|integer|exists:stores,id',
-            'voucher_code' => 'required',
+            'voucher_code' => 'required|string|max:100',
+            'bill_ref' => 'nullable|string|max:100|prohibits:category_payload',
+            'category_payload' => 'nullable|string|max:250',
+            'order_amount' => 'required_with:category_payload|integer|min:1|max:2147483647',
         ]);
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
@@ -632,7 +635,7 @@ class VouchersController extends Controller
 
                 // 2. Mandatory store check
                 try {
-                    ServiceBillRule::check($voucher, $authUser->id, $ownStoreId, $isStoreUser ? null : $request->input('bill_ref'));
+                    $bill = ServiceBillRule::check($voucher, $authUser->id, $ownStoreId, $isStoreUser ? null : $request->input('bill_ref'));
                 } catch (\App\Exceptions\VoucherException $e) {
                     return response()->json([
                         'status' => ['success' => false, 'httpStatus' => 422],
@@ -683,6 +686,19 @@ class VouchersController extends Controller
                     ], 422);
                 }
 
+                $direct = $request->filled('category_payload');
+                if ($direct || $bill?->category_lines) {
+                    abort_unless($authUser instanceof \App\Models\User && (int) $authUser->active === 1
+                        && in_array((int) $authUser->UserType, [0, 2], true) && config('category.enabled'), 403);
+                    $store = Store::live()->where('AgencyID', $agencyId)->findOrFail($ownStoreId);
+                    $rows = $direct ? \App\Services\CategoryCashback::decode($request->category_payload) : $bill->category_lines;
+                    $allocation = ServiceBillRule::allocation($voucher, $rows);
+                    $lines = \App\Services\CategoryCashback::calculate($rows,
+                        \App\Services\CategoryCashback::offers($store, $authUser),
+                        (int) ($direct ? $request->order_amount : $bill->amount) * 100, $direct, !$direct, $allocation['shares']);
+                    $voucher->cashback_paise = array_sum(array_column($lines, 'cashback_paise'));
+                }
+
                 // 5. Valid voucher
                 $voucher->face_value = $voucher->faceValue();
 
@@ -694,6 +710,10 @@ class VouchersController extends Controller
                     'message' => 'Voucher is valid.',
                     'data' => $voucher,
                 ]);
+            } catch (\App\Exceptions\VoucherException $e) {
+                return response()->json(['status' => ['success' => false], 'message' => $e->getMessage()], 422);
+            } catch (\Symfony\Component\HttpKernel\Exception\HttpExceptionInterface $e) {
+                throw $e;
             } catch (\Exception $e) {
                 return [
                     'status' => [

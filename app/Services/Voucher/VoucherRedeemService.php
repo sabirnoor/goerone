@@ -57,9 +57,12 @@ class VoucherRedeemService
         float $orderAmount,
         string $bookingType,
         string $bookingRef,
-        ?string $customerType = null
+        ?string $customerType = null,
+        ?int $storeId = null,
+        ?array $expectedAllocation = null,
+        array $categoryLines = []
     ): array {
-        return DB::transaction(function () use ($user, $voucherCode, $orderAmount, $bookingType, $bookingRef, $customerType) {
+        return DB::transaction(function () use ($user, $voucherCode, $orderAmount, $bookingType, $bookingRef, $customerType, $storeId, $expectedAllocation, $categoryLines) {
             $AgencyID = $user->UserType == 1 ? $user->id : $user->AgencyID;
             $voucher = CustomerVoucher::with('orderItem')
                 ->where('AgencyID', $AgencyID)
@@ -71,8 +74,13 @@ class VoucherRedeemService
                 throw new VoucherException('Invalid voucher code.');
             }
 
-            if ($voucher->requiredServiceId()) {
-                ServiceBillRule::check($voucher, $user->id, $voucher->voucher->store_id, $bookingRef, $orderAmount, true);
+            if ($voucher->requiredServiceId() || $expectedAllocation) {
+                $bill = ServiceBillRule::check($voucher, $user->id, $storeId ?? $voucher->voucher->store_id, $bookingRef, $orderAmount, true);
+                $lines = $bill?->category_lines ?: $categoryLines;
+                $allocation = $lines ? ServiceBillRule::allocation($voucher, $lines) : null;
+                if ($allocation !== $expectedAllocation) {
+                    throw new VoucherException('Voucher terms changed. Review the bill again.');
+                }
             }
 
             // Re-check inside the lock — state may have changed since validate()
