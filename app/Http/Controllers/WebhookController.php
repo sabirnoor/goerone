@@ -13,6 +13,7 @@ use App\Services\CategoryCashback;
 use App\Services\EmailService;
 use App\Services\StoreSettlementService;
 use App\Services\TwilioService;
+use App\Services\Utility\UtilityGateway;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -338,6 +339,14 @@ class WebhookController extends Controller
             $udf8 = isset($payloadData['udf8']) ? $payloadData['udf8'] : '';
             $status = isset($payloadData['status']) ? $payloadData['status'] : '';
             $txnid = isset($payloadData['txnid']) ? $payloadData['txnid'] : '';
+            // Only the utility verifier may post Mobile Recharge payments.
+            if ((is_string($txnid) && preg_match('/^MR[A-Z0-9]{20}$/iD', trim($txnid)))
+                || ($payloadData['productinfo'] ?? '') === UtilityGateway::PRODUCT) {
+                if (is_string($txnid) && preg_match('/^MR[A-Z0-9]{20}$/D', $txnid)) {
+                    \App\Services\Utility\RechargeLog::write('gateway.callback.accepted', ['txnid' => $txnid]);
+                }
+                return response()->json(['status' => 'accepted']);
+            }
 
             $transactionData = [
                 'agency_id' => isset($payloadData['udf5']) ? $payloadData['udf5'] : 0,

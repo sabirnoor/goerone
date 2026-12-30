@@ -65,6 +65,14 @@ return [
             'replace_placeholders' => true,
         ],
 
+        'recharge' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/recharge/recharge.log'),
+            'days' => 30,
+            'permission' => 0640,
+            'locking' => true,
+        ],
+
         'daily' => [
             'driver' => 'daily',
             'path' => storage_path('logs/laravel.log'),

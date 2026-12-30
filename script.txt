@@ -1306,3 +1306,111 @@ SELECT x.AgencyID,x.store_id,x.service_id FROM (
         WHERE m.isdelete=0 AND r.category_service_id IS NOT NULL
 ) x JOIN stores st ON st.id=x.store_id AND st.AgencyID=x.AgencyID
 JOIN service_masters sm ON sm.id=x.service_id AND sm.AgencyID=x.AgencyID;
+
+-- 29 December 2026 | Utility transactions | Fresh installation only
+CREATE TABLE `utility_transactions` (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    client_id VARCHAR(32) NOT NULL,
+    AgencyID BIGINT UNSIGNED NOT NULL,
+    customer_id BIGINT UNSIGNED NOT NULL,
+    program_id BIGINT UNSIGNED NOT NULL,
+    service VARCHAR(32) NOT NULL,
+    subscriber TEXT NOT NULL,
+    provider_id INT UNSIGNED NOT NULL,
+    `operator` VARCHAR(255) NOT NULL,
+    amount_paise BIGINT UNSIGNED NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    payid VARCHAR(255) NULL,
+    operator_ref VARCHAR(255) NULL,
+    provider_profit DECIMAL(14,2) NULL,
+    benefit JSON NULL,
+    cashback_paise BIGINT UNSIGNED NOT NULL DEFAULT 0,
+    confirmed_at TIMESTAMP NULL DEFAULT NULL,
+    created_at TIMESTAMP NULL DEFAULT NULL,
+    updated_at TIMESTAMP NULL DEFAULT NULL,
+    gateway_txnid VARCHAR(32) NULL,
+    gateway TINYINT UNSIGNED NULL,
+    payment_transaction_id BIGINT UNSIGNED NULL,
+    gateway_payment_id VARCHAR(255) NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY utility_transactions_client_id_unique (client_id),
+    UNIQUE KEY utility_transactions_gateway_txnid_unique (gateway_txnid),
+    UNIQUE KEY utility_transactions_payment_transaction_id_unique (payment_transaction_id),
+    UNIQUE KEY utility_transactions_gateway_payment_id_unique (gateway_payment_id),
+    KEY utility_customer_status (AgencyID, customer_id, service, status),
+    KEY utility_pending (status, updated_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 29 December 2026 | Membership utility benefits and cashback claims
+CREATE TABLE membership_utility_benefits (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    AgencyID BIGINT UNSIGNED NOT NULL,
+    program_id BIGINT UNSIGNED NOT NULL,
+    service VARCHAR(32) NOT NULL,
+    enabled TINYINT(1) NOT NULL,
+    period VARCHAR(16) NOT NULL,
+    kind VARCHAR(16) NOT NULL,
+    threshold BIGINT UNSIGNED NOT NULL,
+    `value` BIGINT UNSIGNED NOT NULL,
+    cap BIGINT UNSIGNED NOT NULL,
+    created_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY utility_rule_lookup (AgencyID, program_id, service, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE utility_cashbacks (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    AgencyID BIGINT UNSIGNED NOT NULL,
+    customer_id BIGINT UNSIGNED NOT NULL,
+    program_id BIGINT UNSIGNED NOT NULL,
+    service VARCHAR(32) NOT NULL,
+    benefit_id BIGINT UNSIGNED NOT NULL,
+    utility_transaction_id BIGINT UNSIGNED NOT NULL UNIQUE,
+    period_key VARCHAR(32) NOT NULL,
+    claim_key VARCHAR(32) NULL,
+    spend_paise BIGINT UNSIGNED NOT NULL,
+    cashback_paise BIGINT UNSIGNED NOT NULL,
+    reward_wallet_id BIGINT UNSIGNED NULL UNIQUE,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY utility_claim_once (AgencyID, customer_id, program_id, service, claim_key),
+    KEY utility_period_spend (AgencyID, customer_id, program_id, service, period_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- 29 December 2026 | Grouped utility benefits (run once after the two cashback tables)
+CREATE TABLE utility_benefits (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    AgencyID BIGINT UNSIGNED NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    eligibility VARCHAR(16) NOT NULL DEFAULT 'every',
+    occurrences INT UNSIGNED NOT NULL DEFAULT 1,
+    reset_period VARCHAR(16) NOT NULL DEFAULT 'monthly',
+    period_limit BIGINT UNSIGNED NULL,
+    starts_on DATE NULL,
+    ends_on DATE NULL,
+    previous_id BIGINT UNSIGNED NULL UNIQUE,
+    created_by BIGINT UNSIGNED NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    superseded_at TIMESTAMP NULL DEFAULT NULL,
+    KEY utility_benefit_list (AgencyID, superseded_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+ALTER TABLE membership_utility_benefits
+    ADD COLUMN benefit_id BIGINT UNSIGNED NULL,
+    ADD COLUMN reserved TINYINT(1) NULL,
+    ADD INDEX membership_utility_benefits_benefit_id_index (benefit_id),
+    ADD UNIQUE KEY utility_active_pair (AgencyID, program_id, service, reserved);
+
+ALTER TABLE utility_cashbacks ADD COLUMN transaction_sequence INT UNSIGNED NULL;
+
+-- 30 December 2026 - recharge split payments
+ALTER TABLE utility_transactions
+    ADD COLUMN wallet_paise INT UNSIGNED NOT NULL DEFAULT 0,
+    ADD COLUMN reward_paise INT UNSIGNED NOT NULL DEFAULT 0,
+    ADD COLUMN funded_at TIMESTAMP NULL DEFAULT NULL;
+
+-- 30 December 2026 - recharge wallet entries and reversals
+ALTER TABLE utility_transactions
+    ADD COLUMN wallet_topup_id BIGINT UNSIGNED NULL UNIQUE,
+    ADD COLUMN wallet_debit_id BIGINT UNSIGNED NULL UNIQUE,
+    ADD COLUMN reward_debit_id BIGINT UNSIGNED NULL UNIQUE,
+    ADD COLUMN refunded_at TIMESTAMP NULL DEFAULT NULL;

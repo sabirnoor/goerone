@@ -24,6 +24,8 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\LegalPolicyController;
 use App\Http\Controllers\MessageController;
 use App\Http\Controllers\PanController;
+use App\Http\Controllers\UtilityController;
+use App\Http\Controllers\UtilityBenefitController;
 use App\Http\Controllers\Payment\IndexController;
 use App\Http\Controllers\Payment\ScanPayController;
 use App\Http\Controllers\PerformanceReportController;
@@ -47,6 +49,9 @@ Route::get('/usertype', function (Request $request) {
     return print_r(UserType());
 });
 
+Route::get('utility/scrizapay/callback', [UtilityController::class, 'scrizaCallback'])
+    ->middleware('throttle:120,1,scriza-callback');
+
 Route::prefix('webhook')->group(function () {
     Route::match(['get', 'post'], '/secureservereasebuzz', [WebhookController::class, 'secureservereasebuzz']);
 });
@@ -58,6 +63,14 @@ Route::prefix('webhook')->group(function () {
 // Admin / staff / customer tokens (User model) pass straight through.
 Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess::class])->group(function () {
     Route::post('logout', [AuthController::class, 'logout']);
+    Route::prefix('utility')->controller(UtilityController::class)
+        ->middleware('throttle:20,1')->group(function () {
+            Route::get('access', 'access');
+            Route::post('plans', 'plans');
+            Route::post('confirm', 'submit')->middleware('throttle:5,1,utility-confirm');
+            Route::post('verify', 'verify')->middleware('throttle:10,1,utility-verify');
+            Route::get('history', 'history');
+        });
 
     Route::prefix('customer')->group(function () {
         Route::post('create', [AuthController::class, 'createcustomer']);
@@ -112,6 +125,15 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
         Route::post('validate-customer', [LoyaltyController::class, 'validateCustomer'])->middleware('throttle:10,1,cash-customer:');
         Route::post('verify-cash-customer', [LoyaltyController::class, 'verifyCashCustomer'])->middleware('throttle:6,1,cash-verify:');
         Route::post('membership', [MembershipController::class, 'membershipList']);
+        Route::prefix('utility-benefits')->controller(UtilityBenefitController::class)
+            ->middleware('throttle:60,1')->group(function () {
+                Route::get('/', 'index');
+                Route::get('programs', 'programs');
+                Route::get('balance', 'balance')->middleware('throttle:10,1,scriza-balance');
+                Route::post('/', 'store');
+                Route::put('{id}', 'store')->whereNumber('id');
+                Route::patch('{id}/status', 'toggle')->whereNumber('id');
+            });
         Route::post('membership/{program_id}/details', [MembershipController::class, 'membershipDetails']);
         Route::post('savemembership', [MembershipController::class, 'addMembership']);
         Route::post('membership/{program_id}/togglestatus', [MembershipController::class, 'toggleMembershipStatus']);

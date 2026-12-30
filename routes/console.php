@@ -1,9 +1,30 @@
 <?php
 
 use App\Services\NotifyMasterBellIcon;
+use App\Services\Utility\UtilityEnvironment;
+use App\Services\Utility\UtilityOrders;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schedule;
+
+Schedule::call(function () {
+    $orders = app(UtilityOrders::class);
+    if (! $orders->provider->enabled()) {
+        return;
+    }
+    $due = DB::table('utility_transactions')
+        ->whereIn('AgencyID', UtilityEnvironment::matchingAgencies())
+        ->where('service', 'mobile_prepaid')
+        ->where('updated_at', '<', now()->subMinute())
+        ->oldest('updated_at')->limit(10);
+    (clone $due)->where('status', 'awaiting_payment')
+        ->where('created_at', '>=', now()->subDay())
+        ->get()
+        ->each(fn ($order) => $orders->verifyPayment($order));
+    $due->where('status', 'pending')->get()
+        ->each(fn ($order) => $orders->reconcile($order));
+})->name('utility:reconcile')->everyMinute()->withoutOverlapping(10);
 
 Schedule::command('vouchers:expire-pending')
     ->everyFiveMinutes()

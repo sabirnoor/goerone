@@ -273,9 +273,12 @@ class NotifyMasterBellIcon
 
     private function feed($user, ?StoreStaff $staff = null)
     {
-        [$type, $id] = self::recipientFor($user);
+        [$type, $id, $agency] = self::recipientFor($user);
 
         $query = NotificationMaster::where('recipient_type', $type)->where('recipient_id', $id);
+        if ($type === self::CUSTOMER) {
+            $query->where('AgencyID', $agency);
+        }
 
         if ($type === self::STORE) {
             $query->whereNotIn('type', self::HIDDEN_FROM_STORES);

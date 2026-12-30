@@ -17,6 +17,12 @@ return [
 
     'types' => [
 
+        'mobile_recharge_success' => [
+            'title' => 'Recharge successful',
+            'message' => 'Your ₹{amount} mobile recharge was successful. Reference {ref}.',
+            'action_url' => '/web/prepaid',
+        ],
+
         'payment_received' => [
             'title'      => 'Payment received',
             'message'    => '₹{amount} received from {customer} (Ref {ref}). ', //You get ₹{net_amount} after commission and discounts.
