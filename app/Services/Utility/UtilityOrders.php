@@ -13,9 +13,14 @@ final class UtilityOrders
 {
     public function __construct(public ScrizaPay $provider) {}
 
+    public static function services(): array
+    {
+        return UtilityEnvironment::live() ? ['mobile_prepaid'] : ['mobile_prepaid', 'dth', 'mobile_postpaid', 'electricity'];
+    }
+
     public function scope(User $u)
     {
-        return DB::table('utility_transactions')->where(['AgencyID' => $u->AgencyID, 'customer_id' => $u->id, 'service' => 'mobile_prepaid']);
+        return DB::table('utility_transactions')->where(['AgencyID' => $u->AgencyID, 'customer_id' => $u->id])->whereIn('service', self::services());
     }
 
     public function program(User $u): int
@@ -41,7 +46,9 @@ final class UtilityOrders
             abort_if($this->scope($u)->where('client_id', $ref)->exists(), 409, 'Checkout already started.');
             $quote = cache()->get(UtilityEnvironment::quoteKey($ref));
             abort_unless($quote && $quote['owner'] === [$u->AgencyID, $u->id, $program] && isset($quote['plans'][$index]), 409, 'Choose a fresh plan.');
-            $rule = UtilityCashback::forMember($u, $program);
+            $service = $quote['service'] ?? 'mobile_prepaid';
+            abort_unless(in_array($service, self::services(), true), 422);
+            $rule = UtilityCashback::forMember($u, $program, $service);
             abort_unless(($rule['id'] ?? null) === ($quote['cashback']['id'] ?? null), 409, 'Cashback changed. Refresh plans.');
             $estimate = UtilityCashback::estimate(UtilityCashback::preview($u->AgencyID, $u->id, $program, $rule), $quote['plans'][$index]['amount']);
             abort_if(isset($quote['plans'][$index]['cashback_paise']) && $estimate !== $quote['plans'][$index]['cashback_paise'], 409, 'Refresh your cashback estimate.');
@@ -50,12 +57,17 @@ final class UtilityOrders
             abort_if(min($wallet, $reward, $online) < 0 || ($online > 0 && $online < 100), 422, 'Invalid payment split.');
             $settings = $online ? $gateway->settings($u->AgencyID) : null;
             $row = [
-                'AgencyID' => $u->AgencyID, 'customer_id' => $u->id, 'program_id' => $program, 'service' => 'mobile_prepaid',
+                'AgencyID' => $u->AgencyID, 'customer_id' => $u->id, 'program_id' => $program, 'service' => $service,
                 'client_id' => $ref, 'subscriber' => $quote['subscriber'], 'operator' => $quote['operator'], 'provider_id' => $quote['provider_id'],
                 'gateway_txnid' => $online ? 'MR'.strtoupper(Str::random(20)) : null, 'gateway' => $settings?->ActivePG,
                 'wallet_paise' => $wallet, 'reward_paise' => $reward, 'funded_at' => $online ? null : now(),
                 'amount_paise' => $amount, 'status' => $online ? 'awaiting_payment' : 'pending',
                 'benefit' => $rule ? json_encode($rule, JSON_THROW_ON_ERROR) : null, 'created_at' => now(), 'updated_at' => now()];
+            if (in_array($service, ['mobile_postpaid', 'electricity'], true)) {
+                abort_unless(config('utility.uat_bbps') === true && isset($quote['bill_key'], $quote['bill_details'], $quote['bill_expires_at']) && now()->lt($quote['bill_expires_at']), 409);
+                abort_if(DB::table('utility_transactions')->where('bill_key', $quote['bill_key'])->exists(), 409, 'Bill already submitted.');
+                $row += ['bill_key' => $quote['bill_key'], 'bill_details' => $quote['bill_details'], 'bill_expires_at' => $quote['bill_expires_at']];
+            }
             abort_unless(UtilityFunding::canFund((object) $row), 409, 'Refresh payment balances.');
             if (!$online) {
                 $row += UtilityFunding::debit((object) $row);
@@ -77,7 +89,7 @@ final class UtilityOrders
 
     public function verifyPayment(object $o): void
     {
-        if ($o->status !== 'awaiting_payment' || $o->service !== 'mobile_prepaid' || ! UtilityEnvironment::allows($o->AgencyID)) {
+        if ($o->status !== 'awaiting_payment' || !in_array($o->service, self::services(), true) || ! UtilityEnvironment::allows($o->AgencyID)) {
             return;
         }
         try {
@@ -112,7 +124,8 @@ final class UtilityOrders
                 && $current->customer_id != $current->AgencyID && UtilityEnvironment::allows($o->AgencyID);
             if ($canCredit) {
                 try {
-                    $eligible = $this->program($user) === (int) $o->program_id;
+                    $eligible = $this->program($user) === (int) $o->program_id
+                        && (empty($current->bill_key) || (config('utility.uat_bbps') === true && now()->lt($current->bill_expires_at)));
                 } catch (HttpException $e) {
                     if ($e->getStatusCode() !== 403) {
                         throw $e;
@@ -165,6 +178,10 @@ final class UtilityOrders
             'client_id' => $o->client_id, 'status' => 'pending',
         ]);
         $fields = $this->provider->submissionResult($o, $number, $response);
+        // BBPS finality requires a separate matched status query.
+        if (!empty($o->bill_key) && $fields) {
+            $fields['status'] = 'pending';
+        }
         if (!$fields) {
             RechargeLog::event($o, 'scriza.unconfirmed');
         } elseif ($fields['status'] === 'pending') {
@@ -174,10 +191,10 @@ final class UtilityOrders
         }
     }
 
-    public function reconcile(object $o, bool $interactive = false, ?string $callbackPayid = null): void
+    public function reconcile(object $o, bool $interactive = false, ?string $callbackPayid = null): bool
     {
-        if ($o->status !== 'pending' || (!$o->funded_at && !$o->payment_transaction_id) || $o->service !== 'mobile_prepaid' || ! UtilityEnvironment::allows($o->AgencyID)) {
-            return;
+        if ($o->status !== 'pending' || (!$o->funded_at && !$o->payment_transaction_id) || !in_array($o->service, self::services(), true) || ! UtilityEnvironment::allows($o->AgencyID)) {
+            return false;
         }
         try {
             $fields = $this->provider->verify($o, Crypt::decryptString($o->subscriber));
@@ -192,9 +209,11 @@ final class UtilityOrders
                 $query->update(['updated_at' => now()]);
             }
 
-            return;
+            return false;
         }
         $this->settle($o, $query, $fields);
+
+        return true;
     }
 
     private function settle(object $o, \Illuminate\Database\Query\Builder $query, array $fields): void
@@ -223,7 +242,7 @@ final class UtilityOrders
                 'cashback_paise' => $fields['cashback_paise'] ?? 0,
                 'refunded' => isset($fields['refunded_at']),
             ]));
-            if ($fields['status'] === 'success') {
+            if ($fields['status'] === 'success' && $current->service === 'mobile_prepaid') {
                 $paise = (int) $current->amount_paise;
                 app(NotifyMasterBellIcon::class)->send(
                     'mobile_recharge_success',

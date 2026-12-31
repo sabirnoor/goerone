@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'uat_bbps' => env('SCRIZAPAY_UAT_BBPS_PAYMENT', false),
     'enabled' => env('SCRIZAPAY_ENABLED', false),
     'environment' => env('SCRIZAPAY_ENVIRONMENT'),
     'token' => env('SCRIZAPAY_TOKEN'),

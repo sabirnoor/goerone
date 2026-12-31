@@ -22,9 +22,9 @@ final class UtilityCashback
         return $row ? (array) $row : null;
     }
 
-    public static function forMember(User $user, int $program): ?array
+    public static function forMember(User $user, int $program, string $service = 'mobile_prepaid'): ?array
     {
-        $rule = self::active($user->AgencyID, $program);
+        $rule = self::active($user->AgencyID, $program, $service);
         if (($rule['reset_period'] ?? null) === 'membership') {
             $start = DB::table('user_card as uc')->join('loyalty_card as c', 'uc.card_id', '=', 'c.card_id')
                 ->where(['uc.AgencyID' => $user->AgencyID, 'c.AgencyID' => $user->AgencyID, 'uc.user_id' => $user->id, 'c.program_id' => $program, 'uc.status' => 'active'])

@@ -13,18 +13,83 @@ final class RechargeLog
             'txnid' => $o->gateway_txnid, 'gateway' => $o->gateway, 'amount_paise' => $o->amount_paise,
             'wallet_paise' => $o->wallet_paise, 'reward_paise' => $o->reward_paise,
             'online_paise' => UtilityFunding::online($o),
-        ] + $details);
+        ] + $details, $o->service ?? 'mobile_prepaid');
     }
 
-    // Never pass headers, URLs, free-text messages, customer details or session credentials.
-    public static function write(string $event, array $context): void
+    // Never pass headers, URLs, unfiltered messages, customer details or session credentials.
+    public static function write(string $event, array $context, string $service = 'mobile_prepaid'): void
     {
         try {
-            Log::channel('recharge')->info($event, $context);
+            $channel = match ($service) {
+                'mobile_postpaid' => 'recharge_postpaid',
+                'dth', 'electricity' => $service,
+                default => 'recharge',
+            };
+            Log::channel($channel)->info($event, $context);
         } catch (\Throwable) {
             // A logging failure must not interrupt a financial transition.
             error_log('Recharge audit channel unavailable');
         }
+    }
+
+    // Only public biller metadata and filtered diagnostic text belong in UAT logs.
+    public static function vendorResponse(string $operation, array $data, array $params): array
+    {
+        if (config('utility.environment') !== 'UAT') {
+            return [];
+        }
+        $private = array_filter(array_map('strval', array_filter([
+            config('utility.token'), $params['number'] ?? null, $params['optional1'] ?? null,
+            $params['optional2'] ?? null, $params['optional3'] ?? null, $params['optional4'] ?? null,
+            $data['customerName'] ?? null, $data['customer_name'] ?? null, $data['tel'] ?? null,
+        ], 'is_scalar')), 'strlen');
+        $safe = [];
+        foreach (['status', 'code', 'error_code', 'response_code', 'is_validation'] as $key) {
+            $value = $data[$key] ?? null;
+            if (is_scalar($value) && preg_match('/^(?:[A-Za-z_ -]{1,32}|[A-Za-z_-]{0,10}\d{1,4})$/D', (string) $value)
+                && !in_array((string) $value, $private, true)) {
+                $safe[$key] = $value;
+            }
+        }
+        foreach (['message', 'msg', 'error'] as $key) {
+            if (!is_string($data[$key] ?? null)) {
+                continue;
+            }
+            $text = str_ireplace($private, '[redacted]', $data[$key]);
+            $text = preg_replace('~https?://\S+|\S+@\S+|[\x00-\x1f\x7f]+~i', ' ', $text);
+            $text = preg_replace('/\b(?:bearer|token|password|otp|secret|signature|api[_ -]?key|customer[_ ]?name|address)\b.*$/i', '[redacted]', $text);
+            $text = preg_replace('/\b(?:[a-z]*\d[\w-]{3,}|[a-zA-Z0-9_-]{28,})\b|(?:\d[ .-]*){5,}/i', '[redacted]', $text);
+            $safe[$key] = mb_substr(trim($text), 0, 300);
+        }
+        if ($operation === 'provider-validation') {
+            foreach (['params' => ['name', 'placeholder', 'dataType', 'isOptional', 'minLength', 'maxLength', 'regEx', 'visibility'],
+                'payment_modes' => ['mode']] as $group => $keys) {
+                if (!is_array($data[$group] ?? null)) {
+                    continue;
+                }
+                foreach (array_slice($data[$group], 0, 12) as $row) {
+                    if (!is_array($row)) {
+                        continue;
+                    }
+                    $fields = [];
+                    foreach ($keys as $key) {
+                        $value = $row[$key] ?? null;
+                        if (is_string($value)) {
+                            $value = mb_substr(str_ireplace($private, '[redacted]', $value), 0, 200);
+                            if ($key !== 'regEx') {
+                                $value = preg_replace('~\d{5,}|\S+@\S+|https?://\S+~i', '[redacted]', $value);
+                            }
+                        }
+                        if (is_scalar($value) || $value === null && array_key_exists($key, $row)) {
+                            $fields[$key] = $value;
+                        }
+                    }
+                    $safe[$group][] = $fields;
+                }
+            }
+        }
+
+        return $safe;
     }
 
     public static function exchange(object $o, string $operation, array $payload, callable $send)
@@ -41,7 +106,11 @@ final class RechargeLog
         $data = is_array($data) ? $data : [];
         $records = $data['transaction'] ?? $data['msg'] ?? $data['data'] ?? $data;
         $records = is_array($records) ? $records : [];
-        self::event($o, $operation.'.response', [
+        $diagnostics = [];
+        if (str_starts_with($operation, 'scriza.') && config('utility.environment') === 'UAT') {
+            $diagnostics['vendor_response'] = self::vendorResponse($operation, $data, $payload);
+        }
+        self::event($o, $operation.'.response', $diagnostics + [
             'attempt' => $attempt, 'http_status' => $response->status(), 'payload' => self::fields($data),
             'transactions' => array_map([self::class, 'fields'], array_slice(array_is_list($records) ? $records : [$records], 0, 10)),
         ]);

@@ -15,7 +15,7 @@ Schedule::call(function () {
     }
     $due = DB::table('utility_transactions')
         ->whereIn('AgencyID', UtilityEnvironment::matchingAgencies())
-        ->where('service', 'mobile_prepaid')
+        ->whereIn('service', UtilityOrders::services())
         ->where('updated_at', '<', now()->subMinute())
         ->oldest('updated_at')->limit(10);
     (clone $due)->where('status', 'awaiting_payment')

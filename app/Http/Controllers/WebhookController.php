@@ -343,7 +343,10 @@ class WebhookController extends Controller
             if ((is_string($txnid) && preg_match('/^MR[A-Z0-9]{20}$/iD', trim($txnid)))
                 || ($payloadData['productinfo'] ?? '') === UtilityGateway::PRODUCT) {
                 if (is_string($txnid) && preg_match('/^MR[A-Z0-9]{20}$/D', $txnid)) {
-                    \App\Services\Utility\RechargeLog::write('gateway.callback.accepted', ['txnid' => $txnid]);
+                    $service = DB::table('utility_transactions')->where('gateway_txnid', $txnid)->value('service');
+                    if ($service) {
+                        \App\Services\Utility\RechargeLog::write('gateway.callback.accepted', ['txnid' => $txnid], $service);
+                    }
                 }
                 return response()->json(['status' => 'accepted']);
             }

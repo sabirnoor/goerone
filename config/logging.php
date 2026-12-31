@@ -5,6 +5,14 @@ use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
 use Monolog\Processor\PsrLogMessageProcessor;
 
+$utilityLog = static fn (string $name) => [
+    'driver' => 'daily',
+    'path' => storage_path("logs/{$name}/{$name}.log"),
+    'days' => 30,
+    'permission' => 0640,
+    'locking' => true,
+];
+
 return [
 
     /*
@@ -65,13 +73,10 @@ return [
             'replace_placeholders' => true,
         ],
 
-        'recharge' => [
-            'driver' => 'daily',
-            'path' => storage_path('logs/recharge/recharge.log'),
-            'days' => 30,
-            'permission' => 0640,
-            'locking' => true,
-        ],
+        'recharge' => $utilityLog('recharge'),
+        'recharge_postpaid' => $utilityLog('recharge_postpaid'),
+        'dth' => $utilityLog('dth'),
+        'electricity' => $utilityLog('electricity'),
 
         'daily' => [
             'driver' => 'daily',

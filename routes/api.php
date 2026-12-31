@@ -66,6 +66,9 @@ Route::middleware(['auth:sanctum', EnsureStoreApproved::class, StoreStaffAccess:
     Route::prefix('utility')->controller(UtilityController::class)
         ->middleware('throttle:20,1')->group(function () {
             Route::get('access', 'access');
+            Route::get('providers', 'providers');
+            Route::post('bill/validate', 'validateBiller')->middleware('throttle:6,1,biller');
+            Route::post('bill/verify', 'verifyBill')->middleware('throttle:6,1,bill');
             Route::post('plans', 'plans');
             Route::post('confirm', 'submit')->middleware('throttle:5,1,utility-confirm');
             Route::post('verify', 'verify')->middleware('throttle:10,1,utility-verify');

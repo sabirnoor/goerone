@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\User;
 use App\Services\Utility\RechargeLog;
+use App\Services\Utility\ScrizaPay;
 use App\Services\Utility\UtilityCashback;
 use App\Services\Utility\UtilityEnvironment;
 use App\Services\Utility\UtilityFunding;
@@ -40,7 +41,7 @@ final class UtilityController extends Controller
             'payid' => 'required|string|regex:/^[1-9][0-9]{0,254}$/D',
             'status' => 'required|string|in:success,failure',
             'operator_ref' => 'present|nullable|string|max:255',
-            'number' => 'required|string|regex:/^[6-9][0-9]{9}$/D',
+            'number' => 'required|string|regex:/^[0-9]{5,20}$/D',
             'provider_id' => 'required|string|regex:/^[1-9][0-9]{0,9}$/D',
             'wallet_type' => 'required|string|in:1',
         ];
@@ -54,14 +55,15 @@ final class UtilityController extends Controller
             $order = DB::table('utility_transactions')
                 ->where([
                     'client_id' => $data['client_id'],
-                    'service' => 'mobile_prepaid',
                     'status' => 'pending',
                 ])
+                ->whereIn('service', UtilityOrders::services())
                 ->where(fn ($q) => $q->whereNotNull('payment_transaction_id')->orWhereNotNull('funded_at'))
                 ->first();
 
             if ($order && UtilityEnvironment::allows($order->AgencyID)) {
-                if ((string) $order->provider_id !== $data['provider_id']
+                if (($order->service === 'mobile_prepaid' && !preg_match('/^[6-9][0-9]{9}$/D', $data['number']))
+                    || (string) $order->provider_id !== $data['provider_id']
                     || ($order->payid !== null && (string) $order->payid !== $data['payid'])
                     || Crypt::decryptString($order->subscriber) !== $data['number']) {
                     RechargeLog::event($order, 'callback.mismatch');
@@ -76,20 +78,97 @@ final class UtilityController extends Controller
             ->header('Cache-Control', 'no-store');
     }
 
+    public function providers(Request $request)
+    {
+        $user = $this->customer($request);
+        $this->orders->program($user);
+        $this->requireProvider($user);
+        $service = $request->validate([
+            'service' => ['required', 'string', 'in:'.implode(',', array_keys(ScrizaPay::SERVICES))],
+        ])['service'];
+        $context = ['agency_id' => $user->AgencyID, 'customer_id' => $user->id];
+        try {
+            $providers = $this->orders->provider->providers($service);
+        } catch (\Throwable $error) {
+            RechargeLog::write('providers.failed', $context, $service);
+            throw $error;
+        }
+        RechargeLog::write('providers.loaded', $context + ['count' => count($providers)], $service);
+
+        return ['service' => $service, 'providers' => $providers];
+    }
+
+    private function service(Request $request): string
+    {
+        return $request->validate(['service' => ['sometimes', 'string', 'in:'.implode(',', UtilityOrders::services())]])['service'] ?? 'mobile_prepaid';
+    }
+
+    public function validateBiller(Request $request)
+    {
+        return $this->billLookup($request, false);
+    }
+
+    public function verifyBill(Request $request)
+    {
+        return $this->billLookup($request, true);
+    }
+
+    private function billLookup(Request $request, bool $verify)
+    {
+        $user = $this->customer($request);
+        $program = $this->orders->program($user);
+        $this->requireProvider($user);
+        abort_if(UtilityEnvironment::live(), 404);
+        $input = $request->validate([
+            'service' => 'required|string|in:mobile_postpaid,electricity',
+            'provider_id' => 'required|integer|min:1|max:4294967295',
+            'optional1' => [$verify ? 'required' : 'prohibited', 'string',
+                $request->input('service') === 'mobile_postpaid' ? 'regex:/^[6-9][0-9]{9}$/D' : 'regex:~^[A-Za-z0-9./_-]{1,64}$~D'],
+            'optional2' => ['nullable', 'string', 'regex:~^[A-Za-z0-9 ./_-]{1,64}$~D'],
+            'optional3' => ['nullable', 'string', 'regex:~^[A-Za-z0-9 ./_-]{1,64}$~D'],
+        ]);
+        $result = $this->orders->provider->billLookup($input, $verify, $user->AgencyID, $user->id);
+
+        if ($result['payment_enabled']) {
+            $result = $this->quote($user, $program, $input['service'], $input['optional1'], $result + ['circle' => 'BBPS']);
+        }
+
+        return response()->json($result)->header('Cache-Control', 'no-store');
+    }
+
     public function plans(Request $request)
     {
         $u = $this->customer($request);
         $program = $this->orders->program($u);
         $this->requireProvider($u);
-        $number = $request->validate(['number' => ['required', 'string', 'regex:/^[6-9][0-9]{9}$/D']])['number'];
-        $data = $this->orders->provider->plans($number);
-        $rule = UtilityCashback::forMember($u, $program);
+        $service = $this->service($request);
+        abort_unless(in_array($service, ['mobile_prepaid', 'dth'], true), 422);
+        $dth = $service === 'dth';
+        $input = $request->validate([
+            'number' => ['required', 'string', $dth ? 'regex:/^[0-9]{5,20}$/D' : 'regex:/^[6-9][0-9]{9}$/D'],
+            'provider_id' => [$dth ? 'required' : 'sometimes', 'integer', 'min:1', 'max:4294967295'],
+        ]);
+        $number = $input['number'];
+        $data = $dth ? $this->orders->provider->dthPlans((int) $input['provider_id'], $number)
+            : $this->orders->provider->plans($number);
+        return response()->json($this->quote($u, $program, $service, $number, $data))->header('Cache-Control', 'no-store');
+    }
+
+    private function quote(User $u, int $program, string $service, string $number, array $data): array
+    {
+        $data['service'] = $service;
+        $rule = UtilityCashback::forMember($u, $program, $service);
         $data['cashback'] = UtilityCashback::preview($u->AgencyID, $u->id, $program, $rule);
         foreach ($data['plans'] as $i => $plan) {
             $data['plans'][$i]['cashback_paise'] = UtilityCashback::estimate($data['cashback'], $plan['amount']);
         }
+        if (isset($data['bill_key'])) {
+            $data['bill_expires_at'] = now()->addMinutes(5)->toDateTimeString();
+        }
         $ref = 'UT'.Str::upper(Str::random(20));
-        cache()->put(UtilityEnvironment::quoteKey($ref), $data + ['subscriber' => Crypt::encryptString($number), 'owner' => [$u->AgencyID, $u->id, $program]], now()->addMinutes(5));
+        cache()->put(UtilityEnvironment::quoteKey($ref), array_diff_key($data, ['account' => true]) + ['subscriber' => Crypt::encryptString($number), 'owner' => [$u->AgencyID, $u->id, $program]], now()->addMinutes(5));
+
+        unset($data['bill_details'], $data['bill_key'], $data['bill_expires_at']);
 
         return $data + ['reference' => $ref, 'funding' => UtilityFunding::balances($u->AgencyID, $u->id, $program)];
     }
@@ -108,10 +187,16 @@ final class UtilityController extends Controller
 
     private function receipt(User $user, string $ref): array
     {
-        return $this->withCredits($this->orders->scope($user)->where('client_id', $ref)->firstOrFail([
-            'status', 'operator', 'operator_ref', 'amount_paise', 'wallet_paise', 'reward_paise',
+        $order = $this->orders->scope($user)->where('client_id', $ref)->firstOrFail([
+            'status', 'payid', 'operator', 'operator_ref', 'amount_paise', 'wallet_paise', 'reward_paise',
             'cashback_paise', 'created_at', 'confirmed_at', 'funded_at', 'wallet_topup_id', 'refunded_at',
-        ]));
+        ]);
+        if ($order->status === 'pending' && !$order->payid) {
+            $order->status_unconfirmed = true;
+        }
+        unset($order->payid);
+
+        return $this->withCredits($order);
     }
 
     private function withCredits(object $order): array
@@ -134,16 +219,21 @@ final class UtilityController extends Controller
         if ($order->status === 'awaiting_payment') {
             $this->orders->verifyPayment($order);
         } elseif ($order->status === 'pending' && cache()->add('utility-poll:'.$ref, true, 3)) {
-            $this->orders->reconcile($order, interactive: true);
+            $unconfirmed = !$this->orders->reconcile($order, interactive: true);
         }
 
-        return $this->receipt($u, $ref);
+        $receipt = $this->receipt($u, $ref);
+        if (($unconfirmed ?? false) && $receipt['status'] === 'pending') {
+            $receipt['status_unconfirmed'] = true;
+        }
+
+        return $receipt;
     }
 
     public function history(Request $request)
     {
         $u = $this->customer($request);
-        $rows = $this->orders->scope($u)->latest('id')->limit(10)->get(['client_id', 'amount_paise', 'wallet_paise', 'reward_paise', 'funded_at', 'operator', 'status', 'cashback_paise', 'created_at', 'wallet_topup_id', 'refunded_at'])
+        $rows = $this->orders->scope($u)->where('service', $this->service($request))->latest('id')->limit(10)->get(['client_id', 'amount_paise', 'wallet_paise', 'reward_paise', 'funded_at', 'operator', 'status', 'cashback_paise', 'created_at', 'wallet_topup_id', 'refunded_at'])
             ->map(fn ($row) => $this->withCredits($row));
 
         return ['orders' => $rows];
@@ -157,6 +247,6 @@ final class UtilityController extends Controller
         $enabled = UtilityEnvironment::allows($u->AgencyID);
 
         return ['enabled' => $enabled, 'sandbox' => $enabled && ! UtilityEnvironment::live(),
-            'cashback' => $enabled ? UtilityCashback::preview($u->AgencyID, $u->id, $program, UtilityCashback::forMember($u, $program)) : null];
+            'cashback' => $enabled ? UtilityCashback::preview($u->AgencyID, $u->id, $program, UtilityCashback::forMember($u, $program, $this->service($request))) : null];
     }
 }
