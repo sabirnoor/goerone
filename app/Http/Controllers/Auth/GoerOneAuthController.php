@@ -4,28 +4,30 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Models\incorporation_details;
-use App\Models\LoyaltyUserCard;
 use App\Models\Store;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Hash;
-use Illuminate\Support\Facades\Validator;
 use App\Models\User;
-use App\Services\ReferralService;
-use App\Models\WebsiteSetting;
-use Illuminate\Support\Facades\Auth;
-use App\Services\OtpService;
-use App\Services\EmailService;
-use App\Services\TwilioService;
-use Illuminate\Support\Facades\Log;
-use Illuminate\Validation\Rule;
-use Illuminate\Support\Str;
 use App\Services\CustomerOtpService;
+use App\Services\EmailService;
+use App\Services\OtpService;
+use App\Services\ReferralService;
+use App\Services\TwilioService;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class GoerOneAuthController extends Controller
 {
     protected $otpService;
+
     protected $emailService;
+
     protected $twilio;
+
     protected $customerOtp;
 
     public function __construct(
@@ -39,6 +41,7 @@ class GoerOneAuthController extends Controller
         $this->twilio = $twilio;
         $this->customerOtp = $customerOtp;
     }
+
     public function registerddd(Request $request)
     {
         // $validated = $request->validate([
@@ -54,7 +57,7 @@ class GoerOneAuthController extends Controller
             'email' => 'required|string|email|max:255|unique:stores',
             'password' => 'required|string|min:8|confirmed',
             'address' => 'nullable|string',
-            'phone' => 'nullable|string'
+            'phone' => 'nullable|string',
         ]);
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
@@ -66,6 +69,7 @@ class GoerOneAuthController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -85,6 +89,7 @@ class GoerOneAuthController extends Controller
         ]);
 
         $token = $store->createToken('store-token')->plainTextToken;
+
         return response()->json([
             'status' => [
                 'success' => true,
@@ -102,6 +107,7 @@ class GoerOneAuthController extends Controller
         // ], 201);
     }
 
+    // 'production'
     public function testLogin(Request $request)
     {
         abort_unless(app()->environment('local', 'testing'), 403);
@@ -119,17 +125,17 @@ class GoerOneAuthController extends Controller
             // ->where('GoerOne', 1)
             ->first();
 
-        if (!$testUser) {
+        if (! $testUser) {
             return response()->json([
                 'status' => false,
-                'message' => 'GoerOne customer not found.'
+                'message' => 'GoerOne customer not found.',
             ], 404);
         }
 
         if ((int) $testUser->active !== 1) {
             return response()->json([
                 'status' => false,
-                'message' => 'Customer account is inactive.'
+                'message' => 'Customer account is inactive.',
             ], 401);
         }
         if (empty($testUser->details->referral_code)) {
@@ -163,7 +169,7 @@ class GoerOneAuthController extends Controller
         ]);
         abort_if($request->boolean('test_login'), 403);
         $token = trim($request->bearerToken());
-        if (!$token || !$user = User::where('api_token', hash('sha256', $token))->first()) {
+        if (! $token || ! $user = User::where('api_token', hash('sha256', $token))->first()) {
             return response()->json(['status' => false, 'message' => 'Unauthenticated', 'httpStatus' => 401, 'details' => 'Access denied: Invalid or unauthorized API key'], 401);
             // return response()->json(['error' => 'Invalid API key'], 401);
         }
@@ -183,13 +189,13 @@ class GoerOneAuthController extends Controller
 
         if (isset($request->mobile) && $request->GoerOne) {
             $to = $request->mobile; // recipient number
-            $message = "Dear User, your OTP for CRM access is " . $OTPS . ". DO NOT SHARE the OTP. If you did not request an OTP contact us on our support number. Team CRMOZC";
+            $message = 'Dear User, your OTP for CRM access is '.$OTPS.'. DO NOT SHARE the OTP. If you did not request an OTP contact us on our support number. Team CRMOZC';
 
             $checkuser = User::where('AgencyID', $AgencyID)->where('mobile', $request->mobile)->where(function ($query) {
                 $query->where('UserType', 2)
                     ->orWhere('UserType', 0);
             })->where(function ($query) use ($UserSysId) {
-                if (!empty($UserSysId) && $UserSysId > 0) {
+                if (! empty($UserSysId) && $UserSysId > 0) {
                     $query->where('id', $UserSysId);
                 }
             })->get();
@@ -197,12 +203,13 @@ class GoerOneAuthController extends Controller
             if (count($checkuser) > 1) {
                 $userInfo = collect($checkuser)->map(function ($user) {
                     return [
-                        'UserSysId'   => $user['id'] ?? null,
-                        'name'   => $user['name'] ?? null,
+                        'UserSysId' => $user['id'] ?? null,
+                        'name' => $user['name'] ?? null,
                         'mobile' => $user['mobile'] ?? null,
-                        'email'  => $user['email'] ?? null,
+                        'email' => $user['email'] ?? null,
                     ];
                 })->values()->toArray();
+
                 return response()->json([
                     'status' => [
                         'success' => true,
@@ -235,12 +242,13 @@ class GoerOneAuthController extends Controller
                 //     $ipAddress
                 // );
                 $otpRequest = $this->customerOtp->generate($AgencyID, (string) $request->mobile);
-                if (!$otpRequest['success']) {
+                if (! $otpRequest['success']) {
                     return response()->json([
                         'status' => ['success' => false, 'httpStatus' => 502],
                         'message' => $otpRequest['message'],
                     ], 502);
                 }
+
                 // $token = $firstUser->createToken('auth_token')->plainTextToken;
                 return response()->json([
                     'status' => ['success' => true, 'httpStatus' => 200],
@@ -248,7 +256,7 @@ class GoerOneAuthController extends Controller
                     'request_id' => $otpRequest['request_id'],
                     'message' => 'OTP generated successfully',
                 ]);
-            } else if (count($checkuser) === 0) {
+            } elseif (count($checkuser) === 0) {
                 // $otpRequest = $this->otpService->generateOtp(
                 //     $user,
                 //     $request->mobile,
@@ -266,12 +274,13 @@ class GoerOneAuthController extends Controller
                 //     $ipAddress
                 // );
                 $otpRequest = $this->customerOtp->generate($AgencyID, (string) $request->mobile);
-                if (!$otpRequest['success']) {
+                if (! $otpRequest['success']) {
                     return response()->json([
                         'status' => ['success' => false, 'httpStatus' => 502],
                         'message' => $otpRequest['message'],
                     ], 502);
                 }
+
                 return response()->json([
                     'status' => ['success' => true, 'httpStatus' => 200],
                     'multiaccount' => false,
@@ -290,7 +299,7 @@ class GoerOneAuthController extends Controller
         }
         $store = Store::where('email', $request->email)->first();
 
-        if (!$store || !Hash::check($request->password, $store->password)) {
+        if (! $store || ! Hash::check($request->password, $store->password)) {
             // throw ValidationException::withMessages([
             //     'email' => ['The provided credentials are incorrect.'],
             // ]);
@@ -346,6 +355,7 @@ class GoerOneAuthController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -362,7 +372,7 @@ class GoerOneAuthController extends Controller
             $query->where('UserType', 2)
                 ->orWhere('UserType', 0);
         })->where(function ($query) use ($UserSysId) {
-            if (!empty($UserSysId) && $UserSysId > 0) {
+            if (! empty($UserSysId) && $UserSysId > 0) {
                 $query->where('id', $UserSysId);
             }
         })->first();
@@ -375,7 +385,7 @@ class GoerOneAuthController extends Controller
                     $query->where('UserType', 2)
                         ->orWhere('UserType', 0);
                 })->where(function ($query) use ($UserSysId) {
-                    if (!empty($UserSysId) && $UserSysId > 0) {
+                    if (! empty($UserSysId) && $UserSysId > 0) {
                         $query->where('id', $UserSysId);
                     }
                 })->first();
@@ -383,7 +393,7 @@ class GoerOneAuthController extends Controller
             // $token = $checkuser->createToken('auth_token')->plainTextToken;
             if ($verified && $request->GoerOne) {
 
-            // flag them once, on their first successful OTP login.
+                // flag them once, on their first successful OTP login.
                 if ((int) $checkuser->GoerOne !== 1) {
                     User::where('id', $checkuser->id)->update(['GoerOne' => 1]);
                     $checkuser->GoerOne = 1;
@@ -411,7 +421,7 @@ class GoerOneAuthController extends Controller
                     'message' => 'Invalid OTP or mobile number',
                 ]);
             }
-        } else if (!$checkuser) {
+        } elseif (! $checkuser) {
 
             $verified = $this->customerOtp->verify($AgencyID, (string) $request->mobile, (string) $request->otp);
             if ($verified) {
@@ -442,6 +452,7 @@ class GoerOneAuthController extends Controller
             ]);
         }
     }
+
     public function register(Request $request)
     {
         $user = $request->user();
@@ -473,7 +484,7 @@ class GoerOneAuthController extends Controller
                 'nullable',
                 'date_format:Y-m-d',
             ],
-            'title' => 'required|string'
+            'title' => 'required|string',
         ]);
         if ($validator->fails()) {
             $errors = json_encode($validator->messages());
@@ -485,6 +496,7 @@ class GoerOneAuthController extends Controller
                     }
                 }
             }
+
             return response()->json([
                 'status' => [
                     'success' => false,
@@ -497,17 +509,16 @@ class GoerOneAuthController extends Controller
 
         try {
             $AgencyID = ($request->user()->UserType == 1) ? $request->user()->id : $request->user()->AgencyID;
-            $leadsource = (int)$request->leadsource ?? 14;
+            $leadsource = (int) $request->leadsource ?? 14;
 
-
-            \Illuminate\Support\Facades\DB::beginTransaction();
-            [$referral_user_id,$campaign] = ReferralService::resolve($AgencyID,(string)$request->referral_code,(string)$request->mobile,true);
+            DB::beginTransaction();
+            [$referral_user_id,$campaign] = ReferralService::resolve($AgencyID, (string) $request->referral_code, (string) $request->mobile, true);
             $referral_earning = 0;
             $name = explode(' ', ($request->name ?? ''));
             $insertGetId = User::insertGetId([
                 'AgencyID' => $AgencyID,
                 'UserSysId' => $request->user()->id,
-                'title' => !empty($request->title) ? $request->title : '',
+                'title' => ! empty($request->title) ? $request->title : '',
                 'name' => $request->name,
                 'fname' => $name[0] ?? '',
                 'lname' => $name[1] ?? '',
@@ -519,11 +530,11 @@ class GoerOneAuthController extends Controller
                 'WalletStatus' => 1,
                 'GoerOne' => 1,
                 'password' => Hash::make(Str::random(48)),
-                'created_at' =>  date('Y-m-d H:i:s'),
-                'updated_at' =>  date('Y-m-d H:i:s'),
+                'created_at' => date('Y-m-d H:i:s'),
+                'updated_at' => date('Y-m-d H:i:s'),
             ]);
             $user = User::where('AgencyID', $AgencyID)->find($insertGetId);
-            $InsertIncorpo = array(
+            $InsertIncorpo = [
                 'UserSysId' => $user->id,
                 'AgencyID' => $user->AgencyID,
                 'mobile' => $request->mobile,
@@ -531,9 +542,9 @@ class GoerOneAuthController extends Controller
                 'email' => $request->email,
                 'VIPAgency' => 0,
                 'IsMobileVerify' => 1,
-                'referral_user_id' => ($referral_user_id > 0) ? $referral_user_id : NULL,
+                'referral_user_id' => ($referral_user_id > 0) ? $referral_user_id : null,
                 'referral_code' => ReferralService::personal($AgencyID, $user->id),
-                'referral_earning' =>  $referral_earning,
+                'referral_earning' => $referral_earning,
                 'leadsource' => $leadsource,
                 'onboarding_process' => 100,
                 'tax_number' => '',
@@ -544,14 +555,15 @@ class GoerOneAuthController extends Controller
                 'city' => '',
                 'pincode' => '',
                 'addressproof' => '',
-                'created_at' =>  date('Y-m-d H:i:s'),
-                'updated_at' =>  date('Y-m-d H:i:s'),
-            );
+                'created_at' => date('Y-m-d H:i:s'),
+                'updated_at' => date('Y-m-d H:i:s'),
+            ];
             incorporation_details::insertGetId($InsertIncorpo);
-            ReferralService::register($AgencyID,$user->id,$campaign);
+            ReferralService::register($AgencyID, $user->id, $campaign);
             $user = User::where('AgencyID', $AgencyID)->find($insertGetId);
             $token = $user->createToken('auth_token')->plainTextToken;
-            \Illuminate\Support\Facades\DB::commit();
+            DB::commit();
+
             return response()->json([
                 'status' => [
                     'success' => true,
@@ -564,8 +576,9 @@ class GoerOneAuthController extends Controller
                 'message' => 'Registration Successfully',
             ]);
         } catch (\Throwable $th) {
-            \Illuminate\Support\Facades\DB::rollBack();
-            return response()->json(['message'=>'Unable to register.'],500);
+            DB::rollBack();
+
+            return response()->json(['message' => 'Unable to register.'], 500);
         }
     }
 
@@ -582,7 +595,7 @@ class GoerOneAuthController extends Controller
         try {
             $account = $request->user();
 
-            if (!$account) {
+            if (! $account) {
                 return $this->deactivateResponse(false, 401, 'Unauthenticated');
             }
 
@@ -606,6 +619,7 @@ class GoerOneAuthController extends Controller
             return $this->deactivateResponse(true, 200, 'Account deleted successfully');
         } catch (\Throwable $th) {
             Log::error('Account deactivate failed', ['error' => $th->getMessage()]);
+
             return $this->deactivateResponse(false, 500, 'Unable to delete your account. Please try again.');
         }
     }
