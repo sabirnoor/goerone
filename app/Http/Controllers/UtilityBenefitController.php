@@ -14,8 +14,9 @@ final class UtilityBenefitController extends Controller
 {
     private const SERVICES = [
         'mobile_prepaid' => 'Mobile Recharge', 'dth' => 'DTH', 'mobile_postpaid' => 'Postpaid',
-        'electricity' => 'Electricity', 'broadband' => 'Broadband', 'fastag' => 'FASTag',
-        'gas' => 'Gas', 'water' => 'Water',
+        'electricity' => 'Electricity',
+        // 'broadband' => 'Broadband', 'fastag' => 'FASTag',
+        // 'gas' => 'Gas', 'water' => 'Water',
     ];
 
     private function agency(Request $request): int
@@ -207,7 +208,7 @@ final class UtilityBenefitController extends Controller
                     $rows[] = $rule + $audit + ['program_id' => $program, 'service' => $service, 'benefit_id' => $new, 'reserved' => $reserve ? 1 : null];
                 }
             }
-            foreach (array_chunk($rows,50) as $chunk) {
+            foreach (array_chunk($rows, 50) as $chunk) {
                 DB::table('membership_utility_benefits')->insert($chunk);
             }
 
